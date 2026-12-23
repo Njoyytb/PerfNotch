@@ -85,7 +85,7 @@ cargo test
 cargo run
 ```
 
-To build the Windows installer, run `npx @tauri-apps/cli@2 build` (requires
+To build the Windows installer, run `npx --yes @tauri-apps/cli@2 build` (requires
 Node.js); the installer is written to `windows/target/release/bundle/nsis/`.
 
 The configuration is saved in `%APPDATA%\PerfNotch\config.json`.

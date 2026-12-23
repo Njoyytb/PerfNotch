@@ -1,5 +1,10 @@
 # Performance pill for Windows — specification
 
+> Note: this is the original v1 brief, kept for history. The shipped app has
+> five tabs (CPU, RAM, GPU, network, temperature, storage, battery) and an
+> installer. Where this brief and the READMEs differ, the READMEs describe the
+> application as it is.
+
 Desktop application for Windows, inspired by
 [Codenotch](https://github.com/vinzdg/codenotch): a small black pill docked to
 an edge of the screen that shows the state of the PC at a glance.

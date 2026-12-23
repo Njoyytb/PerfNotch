@@ -42,7 +42,7 @@ cargo test
 cargo run
 ```
 
-To build the Windows installer, run `npx @tauri-apps/cli@2 build` in
+To build the Windows installer, run `npx --yes @tauri-apps/cli@2 build` in
 `windows/codenotch` (requires Node.js); the installer is written to
 `windows/target/release/bundle/nsis/`.
 
