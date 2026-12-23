@@ -1,21 +1,21 @@
 # Installation guide
 
-This guide shows how to install PerfNotch 0.1.0 on Windows 10 or 11 (64-bit).
+This guide shows how to install PerfNotch 0.1.1 on Windows 10 or 11 (64-bit).
 The screenshots were taken on Windows 11 with the English installer.
 
 ## 1. Download the installer
 
-Download `PerfNotch_0.1.0_x64-setup.exe` from the
+Download `PerfNotch_0.1.1_x64-setup.exe` from the
 [Releases page](https://github.com/Njoyytb/PerfNotch/releases/latest).
 
 The installer is not code-signed yet. If Microsoft Defender SmartScreen shows
 a warning, click **More info**, then **Run anyway**. The SHA-256 hash of the
-v0.1.0 installer is
-`ffbec53052b48e645811bb06c37f82117b8b6dcc6d395ec81645ba60762511f8`.
+v0.1.1 installer is
+`5edb4b0d58b989d61c73a079eec509fdaa9872ae7565172e210103fd04da743b`.
 
 ## 2. Welcome
 
-Double-click `PerfNotch_0.1.0_x64-setup.exe`. The setup wizard opens on the
+Double-click `PerfNotch_0.1.1_x64-setup.exe`. The setup wizard opens on the
 welcome page. Click **Next >**.
 
 ![Welcome to PerfNotch Setup](docs/images/install/1-welcome.png)
