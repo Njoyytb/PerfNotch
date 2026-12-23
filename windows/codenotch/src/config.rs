@@ -57,6 +57,12 @@ pub struct Config {
     /// false = the tray icon is hidden. Refused while the notch is also hidden.
     #[serde(default = "yes")]
     pub tray_visible: bool,
+    /// true = PerfNotch starts when Windows starts (a value in the user's Run key).
+    #[serde(default = "yes")]
+    pub start_with_windows: bool,
+    /// true = check GitHub Releases at startup and every 24 hours, and install a newer version.
+    #[serde(default)]
+    pub auto_update: bool,
     /// true = the folded pill follows what is behind it (backdrop.rs).
     #[serde(default)]
     pub adaptive_pill: bool,
@@ -238,6 +244,8 @@ impl Default for Config {
             details_on_click: true,
             default_tab: default_tab(),
             tray_visible: true,
+            start_with_windows: true,
+            auto_update: false,
             adaptive_pill: false,
             fold_for_full_screen: true,
             antialias: default_antialias(),
@@ -464,6 +472,22 @@ mod tests {
         assert_eq!(c.along("top"), 0.5, "sliding it on the right left the top where it was");
         c.set_along("top", 7.0);
         assert_eq!(c.along("top"), 1.0, "and it can never be put past the end of an edge");
+    }
+
+    #[test]
+    fn start_with_windows_is_on_by_default_and_automatic_updates_are_off_by_default() {
+        let def = Config::default();
+        assert!(def.start_with_windows);
+        assert!(!def.auto_update);
+        let old: Config = serde_json::from_str(r#"{"notch_visible":true}"#).unwrap();
+        assert!(old.start_with_windows, "a config saved before the setting existed starts with Windows");
+        assert!(!old.auto_update, "a config saved before the setting existed does not update automatically");
+        let on: Config = serde_json::from_str(
+            r#"{"start_with_windows":false,"auto_update":true}"#,
+        )
+        .unwrap();
+        assert!(!on.start_with_windows);
+        assert!(on.auto_update);
     }
 
     #[test]

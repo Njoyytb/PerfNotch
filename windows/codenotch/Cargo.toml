@@ -1,6 +1,6 @@
 [package]
 name = "perfnotch"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "PerfNotch — performance pill for Windows"
 license = "MIT"
@@ -14,6 +14,9 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "5"
+ureq = "3"
+semver = "1"
+sha2 = "0.10"
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_UI_Accessibility",

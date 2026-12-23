@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod backdrop;
 mod carry;
 mod config;
@@ -11,6 +12,7 @@ mod settings_window;
 mod topmost;
 mod tray;
 mod trayicon;
+mod updater;
 
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
@@ -975,6 +977,28 @@ pub fn apply_visibility(app: &AppHandle) {
     }
 }
 
+// ---------------- start with Windows and updates ----------------
+
+#[tauri::command]
+fn get_start_with_windows(app: AppHandle) -> bool {
+    let st = app.state::<AppState>();
+    let c = lock_or_recover(&st.cfg);
+    c.start_with_windows
+}
+
+#[tauri::command]
+fn set_start_with_windows(app: AppHandle, on: bool) -> Result<bool, String> {
+    autostart::apply(on)?;
+    {
+        let st = app.state::<AppState>();
+        let mut c = lock_or_recover(&st.cfg);
+        c.start_with_windows = on;
+        config::save(&c);
+    }
+    applog(&format!("start with Windows: {on}"));
+    Ok(on)
+}
+
 #[tauri::command]
 fn get_lang(app: AppHandle) -> String {
     let st = app.state::<AppState>();
@@ -1167,6 +1191,12 @@ fn main() {
             set_border_opacity,
             get_ui_flags,
             set_ui_flags,
+            get_start_with_windows,
+            set_start_with_windows,
+            updater::get_auto_update,
+            updater::set_auto_update,
+            updater::get_update_status,
+            updater::check_for_updates,
             get_lang,
             get_lang_resolved,
             reset_notch_position,
@@ -1203,6 +1233,14 @@ fn main() {
             tray::setup(&handle)?;
             notchmenu::setup(&handle);
             apply_visibility(&handle);
+            {
+                let st = handle.state::<AppState>();
+                let start = lock_or_recover(&st.cfg).start_with_windows;
+                if let Err(e) = autostart::apply(start) {
+                    applog(&format!("start with Windows: {e}"));
+                }
+            }
+            updater::start(handle.clone());
             indicators::start(handle.clone());
             backdrop::start(handle.clone());
             start_pointer_watchdog(handle.clone());
@@ -1458,6 +1496,69 @@ mod tests {
             "function cellFor",
         ] {
             assert!(notch.contains(needle), "notch.html is missing {needle:?}");
+        }
+    }
+
+    #[test]
+    fn start_with_windows_and_automatic_updates_are_wired_through_every_layer() {
+        let page = include_str!("../ui/settings.html");
+        for needle in [
+            "id=\"sw-autostart\"",
+            "id=\"cap-autostart\"",
+            "id=\"sw-autoupdate\"",
+            "id=\"cap-autoupdate\"",
+            "id=\"btn-update\"",
+            "get_start_with_windows",
+            "set_start_with_windows",
+            "get_auto_update",
+            "set_auto_update",
+            "check_for_updates",
+            "update_status",
+        ] {
+            assert!(page.contains(needle), "settings.html is missing {needle:?}");
+        }
+        let line = page
+            .lines()
+            .find(|l| l.starts_with("const I18N_MORE="))
+            .expect("settings.html carries its extra translation table on one line");
+        let json = line.trim_start_matches("const I18N_MORE=").trim_end_matches(';');
+        let tables: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(json).expect("the extra translation table is valid JSON");
+        let keys = [
+            "Updates",
+            "Start with Windows",
+            "Start PerfNotch automatically when you sign in to Windows.",
+            "Automatic updates",
+            "Check GitHub Releases for a newer version at startup and every 24 hours, then download, verify and install it. Off stops automatic checks.",
+            "Check for updates",
+            "Check now",
+            "Checking for updates…",
+            "PerfNotch is up to date.",
+            "Downloading PerfNotch {version}…",
+            "Installing PerfNotch {version}… PerfNotch will restart.",
+            "Update check failed: {message}",
+        ];
+        for lang in ["en", "fr", "pt-BR", "es", "zh", "zh-Hant", "ja", "ko", "ru", "uk"] {
+            let table = tables.get(lang).unwrap_or_else(|| panic!("{lang} has no extra translations"));
+            for key in keys {
+                assert!(
+                    table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
+                    "{lang} is missing the translation of {key:?}"
+                );
+            }
+        }
+        let src = include_str!("main.rs");
+        for needle in [
+            "get_start_with_windows,",
+            "set_start_with_windows,",
+            "updater::get_auto_update,",
+            "updater::set_auto_update,",
+            "updater::get_update_status,",
+            "updater::check_for_updates,",
+            "autostart::apply(",
+            "updater::start(",
+        ] {
+            assert!(src.contains(needle), "main.rs is missing {needle:?}");
         }
     }
 

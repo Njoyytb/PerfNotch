@@ -59,6 +59,21 @@ settings.
 If the pill does not appear, start PerfNotch from the desktop shortcut or
 from the Start menu.
 
+## Start with Windows and automatic updates
+
+PerfNotch starts with Windows by default. To turn this off or on, open the
+settings (orb under the pill), go to **General**, and switch **Start with
+Windows**. The switch writes or removes one value in the current user's
+`Run` registry key; no administrator rights are needed.
+
+Automatic updates are off by default. To turn them on, open **General** and
+switch **Automatic updates** on. PerfNotch then checks GitHub Releases at
+startup and every 24 hours, downloads the newer installer, verifies its
+SHA-256 hash against the one published by GitHub, installs it silently and
+restarts on the new version. Use **Check now** to look for a newer version at
+any time, even with automatic updates off. The result appears under the
+button.
+
 ## Reinstall or remove PerfNotch
 
 If PerfNotch is already installed, running the installer again shows an

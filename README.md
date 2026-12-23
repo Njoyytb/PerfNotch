@@ -23,6 +23,23 @@ For a step-by-step walkthrough with screenshots, see [`INSTALL.md`](INSTALL.md).
   [SmartScreen / false positives](#smartscreen--false-positives).
 - No administrator rights are needed.
 
+## Start with Windows and updates
+
+PerfNotch starts automatically when you sign in to Windows. To change this,
+open the settings (orb under the pill), go to **General**, and switch **Start
+with Windows** on or off. The switch writes or removes one value in the
+current user's `Run` registry key
+(`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`) and needs no
+administrator rights.
+
+Automatic updates are **off by default**. When **Automatic updates** is on
+(Settings > General > Updates), PerfNotch checks GitHub Releases 20 seconds
+after startup and then every 24 hours. If a newer stable version exists, it
+downloads the Windows installer, checks its SHA-256 hash against the digest
+that GitHub publishes for the release asset, runs the installer silently and
+restarts on the new version. **Check now** runs the same check at any time,
+even when automatic updates are off. Drafts and pre-releases are skipped.
+
 ## SmartScreen / false positives
 
 Windows SmartScreen and some antivirus engines can flag the unsigned
