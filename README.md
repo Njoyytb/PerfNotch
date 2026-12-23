@@ -1,28 +1,39 @@
 # PerfNotch
 
-Pastille de performances pour Windows, basée sur **Codenotch de vinzdg**
-(<https://github.com/vinzdg/codenotch>), sous licence MIT.
+A performance pill for Windows, based on **Codenotch by vinzdg**
+(<https://github.com/vinzdg/codenotch>), under the MIT license.
 
-La pastille se colle à un bord de l'écran et montre l'état du PC dans cinq
-onglets : Principal (CPU, RAM, GPU), Réseau (débits montant, descendant et
-ping), Température (GPU NVIDIA), Stockage (disques internes et externes) et
-Batterie (appareil et appareils Bluetooth Low Energy connectés). Aucun droit
-administrateur n'est nécessaire.
+The pill docks to an edge of the screen and shows the state of the PC in five
+tabs: Main (CPU, RAM, GPU), Network (download and upload rates, and ping),
+Temperature (NVIDIA GPU), Storage (internal and external drives) and Battery
+(device battery and connected Bluetooth Low Energy devices). No administrator
+rights are needed.
 
-L'application ne se construit et ne tourne que sur Windows.
+The application builds and runs on Windows only.
+
+## Download and install
+
+Download the latest installer from the
+[Releases page](https://github.com/Njoyytb/PerfNotch/releases/latest).
+
+- Windows 10 or 11, 64-bit. WebView2 is present by default on Windows 11; the
+  installer adds it when it is missing.
+- The installer is not code-signed yet. Windows SmartScreen may show a warning:
+  choose **More info**, then **Run anyway**.
+- No administrator rights are needed.
 
 ## Structure
 
-- `windows/codenotch/` : application Rust + Tauri 2 (WebView2), icônes et pages
-  HTML de l'interface.
-- `windows/Cargo.toml` : espace de travail Cargo et profil de publication.
-- `cahier-des-charges.md` : cahier des charges de la v1.
+- `windows/codenotch/`: Rust + Tauri 2 (WebView2) application, icons and HTML
+  pages of the interface.
+- `windows/Cargo.toml`: Cargo workspace and release profile.
+- `cahier-des-charges.md`: specification of v1.
 
-Documentation détaillée : [`windows/codenotch/README.md`](windows/codenotch/README.md).
+Detailed documentation: [`windows/codenotch/README.md`](windows/codenotch/README.md).
 
-## Compiler et lancer
+## Build and run
 
-Prérequis : Rust stable et WebView2 (présent par défaut sur Windows 11).
+Requirements: stable Rust and WebView2 (present by default on Windows 11).
 
 ```sh
 cd windows/codenotch
@@ -31,9 +42,13 @@ cargo test
 cargo run
 ```
 
-## Licence
+To build the Windows installer, run `npx @tauri-apps/cli@2 build` in
+`windows/codenotch` (requires Node.js); the installer is written to
+`windows/target/release/bundle/nsis/`.
 
-MIT — voir [`LICENSE`](LICENSE). Basé sur Codenotch de vinzdg
-(<https://github.com/vinzdg/codenotch>), MIT. Le portage Windows d'origine
-porte sa propre licence MIT : [`windows/LICENSE`](windows/LICENSE) et
+## License
+
+MIT — see [`LICENSE`](LICENSE). Based on Codenotch by vinzdg
+(<https://github.com/vinzdg/codenotch>), MIT. The original Windows port carries
+its own MIT license: [`windows/LICENSE`](windows/LICENSE) and
 [`windows/codenotch/LICENSE`](windows/codenotch/LICENSE).

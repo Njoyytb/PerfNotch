@@ -1,203 +1,198 @@
-# Pastille de performances pour Windows — cahier des charges
+# Performance pill for Windows — specification
 
-Application de bureau pour Windows, inspirée de
-[Codenotch](https://github.com/vinzdg/codenotch) : une petite pastille noire
-collée à un bord de l'écran qui montre l'état du PC en un coup d'œil.
+Desktop application for Windows, inspired by
+[Codenotch](https://github.com/vinzdg/codenotch): a small black pill docked to
+an edge of the screen that shows the state of the PC at a glance.
 
-Ce document décrit la version 1 et la façon de rendre l'ajout d'indicateurs
-facile plus tard.
+This document describes version 1 and how to make adding indicators easy
+later.
 
 ---
 
-## 1. Objectif de la version 1
+## 1. Goal of version 1
 
-Afficher **trois anneaux** dans une pastille noire, collée à un bord de l'écran :
+Show **three rings** in a black pill docked to an edge of the screen:
 
-| Anneau | Ce qu'il montre | Couleur |
+| Ring | What it shows | Colour |
 |---|---|---|
-| **CPU** | Part du processeur utilisée, en % | Vert → orange → rouge |
-| **RAM** | Part de la mémoire utilisée, en % | Vert → orange → rouge |
-| **GPU** | Part de la carte graphique utilisée, en % | Vert → orange → rouge |
+| **CPU** | Share of the processor in use, in % | Green → orange → red |
+| **RAM** | Share of memory in use, in % | Green → orange → red |
+| **GPU** | Share of the graphics card in use, in % | Green → orange → red |
 
-- L'anneau se remplit en proportion de l'utilisation.
-- Au centre de l'anneau : le pourcentage. Sous l'anneau : le nom court
+- The ring fills in proportion to usage.
+- In the centre of the ring: the percentage. Below the ring: the short name
   (`CPU`, `RAM`, `GPU`).
-- Vert en dessous de 60 %, orange de 60 à 85 %, rouge au-dessus.
-- **Au survol** : une petite carte s'ouvre avec le détail.
-  - CPU : utilisation en %, nombre de cœurs.
-  - RAM : Go utilisés sur le total.
-  - GPU : utilisation en %, mémoire vidéo utilisée sur le total (si Windows la donne).
-- **Clic droit** sur la pastille : `Quitter`.
-- **Clic gauche** sur un anneau : rien de spécial en v1 (la lecture est déjà en direct).
+- Green below 60%, orange from 60 to 85%, red above.
+- **On hover**: a small card opens with the details.
+  - CPU: usage in %, number of cores.
+  - RAM: GB used out of the total.
+  - GPU: usage in %, video memory used out of the total (if Windows gives it).
+- **Right click** on the pill: `Quit`.
+- **Left click** on a ring: nothing special in v1 (the reading is already live).
 
-Hors périmètre de la v1 : températures, ventilateurs, réseau, ping, FPS,
-disque, liste des programmes, réglages, installateur, démarrage avec Windows,
-notifications. Tout cela viendra **sans refonte** grâce à l'architecture du
-point 4.
-
----
-
-## 2. La pastille
-
-Même langage visuel que Codenotch :
-
-- Fenêtre sans bordure, transparente, **toujours au premier plan**, sans icône
-  dans la barre des tâches.
-- Forme : pilule noire aux coins très arrondis, collée au bord de l'écran.
-- **Placement** : bords haut, bas, gauche ou droit. Par défaut : en haut, centrée.
-  Sur les bords haut et bas, les anneaux sont côte à côte. Sur les bords gauche
-  et droit, ils sont empilés.
-- **Déplacement** : glisser la pastille avec la souris le long du bord choisi.
-  La position est mémorisée.
-- Taille : environ 56 px par anneau, comme Codenotch.
-- La pastille ne s'affiche que sur l'écran principal en v1.
+Out of scope for v1: temperatures, fans, network, ping, FPS, disk, list of
+programs, settings, installer, start with Windows, notifications. All of that
+will come **without a rewrite** thanks to the architecture in point 4.
 
 ---
 
-## 3. Technique
+## 2. The pill
 
-- **Rust + Tauri 2**, avec WebView2 pour la partie dessin (HTML/SVG/CSS).
-  C'est la même base que le portage Windows de Codenotch.
-- **Aucun droit administrateur** nécessaire pour la v1.
-- Source des mesures :
-  - CPU : `GetSystemTimes` (temps processeur total), comparé à la lecture
-    précédente, une fois par seconde.
-  - RAM : `GlobalMemoryStatusEx` — `(total − disponible) / total`.
-  - GPU : compteurs de performance Windows, catégorie `GPU Engine`
-    (utilisation du moteur, tous moteurs confondus, plafonnée à 100 %).
-- **Règle d'honnêteté** : si une mesure n'est pas disponible (compteur GPU
-  absent, par exemple), l'anneau reste vide et affiche `—`. Jamais de valeur
-  inventée.
-- La pastille lit une mesure rafraîchie **toutes les 1 seconde**.
-- Configuration et mémorisation dans `%APPDATA%\<nom-du-projet>\config.json`.
+Same visual language as Codenotch:
+
+- Frameless, transparent window, **always on top**, no icon in the taskbar.
+- Shape: black pill with very rounded corners, docked to the screen edge.
+- **Placement**: top, bottom, left or right edges. Default: top, centred.
+  On the top and bottom edges, the rings sit side by side. On the left and
+  right edges, they are stacked.
+- **Moving**: drag the pill with the mouse along the chosen edge. The position
+  is remembered.
+- Size: about 56 px per ring, like Codenotch.
+- The pill only shows on the main screen in v1.
 
 ---
 
-## 4. Architecture : ajouter un indicateur plus tard
+## 3. Technical
 
-C'est le point central de la demande. **Toute l'interface est générique** :
-elle ne connaît aucun indicateur en particulier, seulement des « indicateurs »
-qui suivent un contrat commun.
+- **Rust + Tauri 2**, with WebView2 for the drawing part (HTML/SVG/CSS).
+  This is the same base as the Windows port of Codenotch.
+- **No administrator rights** needed for v1.
+- Sources of the measurements:
+  - CPU: `GetSystemTimes` (total processor time), compared with the previous
+    reading, once per second.
+  - RAM: `GlobalMemoryStatusEx` — `(total − available) / total`.
+  - GPU: Windows performance counters, category `GPU Engine` (engine usage,
+    all engines together, capped at 100%).
+- **Honesty rule**: if a measurement is not available (GPU counter missing,
+  for example), the ring stays empty and shows `—`. Never an invented value.
+- The pill reads a measurement refreshed **every 1 second**.
+- Configuration and storage in `%APPDATA%\<project-name>\config.json`.
 
-### 4.1 Le contrat
+---
 
-Chaque indicateur est un petit module qui fournit :
+## 4. Architecture: adding an indicator later
 
-- `id` : nom unique, par exemple `cpu`, `ram`, `gpu`, `temp`, `net`, `ping`, `fps`.
-- `label` : nom court affiché sous l'anneau (`CPU`, `TEMP`, `PING`…).
-- `order` : position dans la pastille.
-- `sample()` → une `Reading` :
-  - `value` : nombre, ou `None` si la mesure n'est pas disponible ;
-  - `max` : valeur qui remplit l'anneau (100 pour des %, 1 pour un booléen…) ;
-  - `unit` : `%`, `°C`, `ms`, `Mo/s`… ;
-  - `text` : texte affiché au centre de l'anneau (`42%`, `61°C`, `18 ms`);
-  - `severity` : `normal`, `warning`, `critical` — ou calculée par défaut
-    à partir des seuils ;
-  - `details` : liste de lignes `(libellé, valeur)` pour la carte au survol.
-- En option : `thresholds` (seuils orange / rouge), `needs_admin` (booléen),
+This is the central point of the request. **The whole interface is generic**:
+it knows no particular indicator, only "indicators" that follow a common
+contract.
+
+### 4.1 The contract
+
+Each indicator is a small module that provides:
+
+- `id`: unique name, for example `cpu`, `ram`, `gpu`, `temp`, `net`, `ping`, `fps`.
+- `label`: short name shown below the ring (`CPU`, `TEMP`, `PING`…).
+- `order`: position in the pill.
+- `sample()` → a `Reading`:
+  - `value`: number, or `None` if the measurement is not available;
+  - `max`: value that fills the ring (100 for %, 1 for a boolean…);
+  - `unit`: `%`, `°C`, `ms`, `MB/s`…;
+  - `text`: text shown in the centre of the ring (`42%`, `61°C`, `18 ms`);
+  - `severity`: `normal`, `warning`, `critical` — or computed by default from
+    the thresholds;
+  - `details`: list of lines `(label, value)` for the hover card.
+- Optional: `thresholds` (orange / red thresholds), `needs_admin` (boolean),
   `description`.
 
-### 4.2 Le registre
+### 4.2 The registry
 
-- Une liste unique, par exemple `src/indicators/mod.rs`, déclare les
-  indicateurs actifs dans l'ordre d'affichage :
-  `registry = [cpu(), ram(), gpu()]`.
-- La pastille et la carte de survol dessinent **ce que le registre contient**.
-  Aucune couleur, aucun libellé, aucun cas particulier n'est codé en dur pour
-  `cpu`, `ram` ou `gpu` dans l'interface.
-- Le contrat `Reading` est le même pour tous : la carte de survol n'affiche que
-  le `text` et les `details` fournis. Ajouter un indicateur ne modifie donc
-  ni le HTML, ni le CSS, ni la boucle de rafraîchissement.
+- A single list, for example `src/indicators/mod.rs`, declares the active
+  indicators in display order: `registry = [cpu(), ram(), gpu()]`.
+- The pill and the hover card draw **what the registry contains**. No colour,
+  no label, no special case is hard-coded for `cpu`, `ram` or `gpu` in the
+  interface.
+- The `Reading` contract is the same for all: the hover card only shows the
+  `text` and the `details` provided. Adding an indicator therefore changes
+  neither the HTML, nor the CSS, nor the refresh loop.
 
-### 4.3 Ajouter un indicateur : le mode d'emploi
+### 4.3 Adding an indicator: how-to
 
-1. Créer `src/indicators/<id>.rs` avec une structure qui implémente le contrat.
-2. L'ajouter à la liste du registre.
-3. C'est tout. L'anneau, la couleur, le texte et la carte de survol suivent.
+1. Create `src/indicators/<id>.rs` with a structure that implements the
+   contract.
+2. Add it to the registry list.
+3. That's all. The ring, the colour, the text and the hover card follow.
 
-Un indicateur qui a besoin de droits administrateur le déclare
-(`needs_admin = true`). L'application le signale et le laisse vide tant que
-les droits manquent, sans bloquer les autres.
+An indicator that needs administrator rights declares it
+(`needs_admin = true`). The application signals it and leaves it empty as
+long as the rights are missing, without blocking the others.
 
-### 4.4 Indicateurs prévus ensuite (pour vérifier que le contrat tient)
+### 4.4 Indicators planned next (to check that the contract holds)
 
-| Indicateur | Source | Contrainte |
+| Indicator | Source | Constraint |
 |---|---|---|
-| `temp` (température) | bibliothèque libre LibreHardwareMonitor | administrateur souvent requis |
-| `fan` (ventilateurs) | LibreHardwareMonitor | dépend du matériel |
-| `net` (débit montant / descendant) | compteurs d'interface Windows | aucune |
-| `ping` | petit test vers un serveur réglable | réseau |
-| `fps` | outil PresentMon (lecture du flux d'images du pilote graphique) | administrateur, jeux seulement |
-| `disk` (activité et espace libre) | compteurs Windows | aucune |
-| `top` (gros programmes) | liste des processus | aucune |
+| `temp` (temperature) | free library LibreHardwareMonitor | administrator often required |
+| `fan` (fans) | LibreHardwareMonitor | depends on the hardware |
+| `net` (upload / download rate) | Windows interface counters | none |
+| `ping` | small test to a configurable server | network |
+| `fps` | PresentMon tool (reading the graphics driver's frame stream) | administrator, games only |
+| `disk` (activity and free space) | Windows counters | none |
+| `top` (biggest programs) | process list | none |
 
-Chacun de ces indicateurs est un seul fichier plus une ligne dans le registre.
-
----
-
-## 5. Critères de réussite de la v1
-
-- L'application démarre sur Windows 11 sans droits administrateur.
-- La pastille noire s'affiche au bord de l'écran, au-dessus des autres fenêtres,
-  sans entrée dans la barre des tâches.
-- Trois anneaux lisibles : CPU, RAM, GPU, mis à jour chaque seconde.
-- Le survol ouvre la carte de détail ; le clic droit permet de quitter.
-- On peut changer le bord et déplacer la pastille ; le choix survit au redémarrage.
-- Un quatrième indicateur factice (par exemple `disque`, branché en quelques
-  minutes) s'affiche sans toucher à l'interface — preuve que l'ajout est simple.
-- `cargo build` et `cargo test` passent.
+Each of these indicators is a single file plus one line in the registry.
 
 ---
 
-## 6. Base de départ : le code source de Codenotch
+## 5. Success criteria for v1
 
-Oui, on part du portage Windows de Codenotch (`windows/codenotch/` dans
-<https://github.com/vinzdg/codenotch>) plutôt que d'une page blanche.
-
-- **Licence MIT** : la réutilisation est permise. On garde le fichier `LICENSE`
-  et une mention « basé sur Codenotch de vinzdg » dans le README.
-- **On garde** : la fenêtre pilule (fenêtre transparente, sans bordure, toujours
-  au premier plan, sans icône dans la barre des tâches), le placement sur les
-  quatre bords, le déplacement le long du bord (`carry.rs`), la carte au survol,
-  la fenêtre de réglages, l'icône de la zone de notification (`tray.rs`), la
-  détection du plein écran (`fullscreen.rs`) et la mémorisation de la configuration.
-- **On retire** : tous les fichiers de fournisseurs (`claude_*.rs`, `codex.rs`,
-  `cursor.rs`, `grok.rs`, …), les hooks, le serveur d'événements, les alertes de
-  session et de réinitialisation, l'affichage dans la barre des tâches
-  (`taskbar*.rs`) et tout ce qui ne sert qu'aux assistants IA.
-- **On remplace** : le modèle de données des fournisseurs (`usage.rs`,
-  `state.rs`) par le contrat d'indicateur et le registre du point 4, la boucle
-  de rafraîchissement, et les parties de l'interface qui listent les fournisseurs
-  en dur.
-
-**Ordre de travail conseillé**
-
-1. Récupérer le dépôt et compiler la version Windows telle quelle : elle doit
-   démarrer avant qu'on y touche.
-2. Retirer les fournisseurs et tout ce qui en dépend, jusqu'à obtenir une
-   pastille vide qui compile encore.
-3. Brancher le registre et les trois indicateurs (CPU, RAM, GPU).
-4. Nettoyer la carte de survol et les réglages pour qu'ils ne parlent plus que
-   d'indicateurs.
-5. Ajouter l'indicateur factice qui prouve qu'un nouvel indicateur s'ajoute
-   sans modifier l'interface.
-
-**Mise en garde** : `ui/notch.html` (≈ 187 Ko) et `ui/settings.html`
-(≈ 210 Ko) contiennent beaucoup de logique propre aux fournisseurs. Ne pas les
-réécrire d'un coup : retirer par morceaux et compiler à chaque étape.
+- The application starts on Windows 11 without administrator rights.
+- The black pill shows at the screen edge, above the other windows, with no
+  entry in the taskbar.
+- Three readable rings: CPU, RAM, GPU, updated every second.
+- Hover opens the detail card; right click quits.
+- The edge can be changed and the pill moved; the choice survives a restart.
+- A fourth dummy indicator (for example `disque`, wired in a few minutes)
+  shows without touching the interface — proof that adding one is simple.
+- `cargo build` and `cargo test` pass.
 
 ---
 
-## 7. Message à coller dans le mode Code
+## 6. Starting base: the Codenotch source code
 
-> Lis `cahier-des-charges.md`. On part du portage Windows de Codenotch
-> (<https://github.com/vinzdg/codenotch>, dossier `windows/codenotch`, licence MIT).
-> Garde la base visuelle et le comportement de la pastille (fenêtre, placement,
-> déplacement le long du bord, carte au survol, réglages), retire les fournisseurs
-> d'assistants et tout ce qui n'a plus de sens, puis remplace leur modèle de
-> données par le contrat d'indicateur et le registre du point 4. Périmètre de la
-> v1 : anneaux CPU, RAM et GPU uniquement, sans droits administrateur. L'interface
-> ne doit coder en dur aucun indicateur. Ajoute un indicateur factice dans les
-> tests pour prouver qu'un nouvel indicateur s'ajoute sans modifier l'interface.
-> Vérifie avec `cargo build` et `cargo test`, puis lance l'application pour me
-> montrer le rendu.
+Yes, we start from the Windows port of Codenotch (`windows/codenotch/` in
+<https://github.com/vinzdg/codenotch>) rather than from a blank page.
+
+- **MIT license**: reuse is permitted. The `LICENSE` file is kept, along with a
+  "based on Codenotch by vinzdg" mention in the README.
+- **Kept**: the pill window (transparent, frameless, always on top, no icon in
+  the taskbar), placement on the four edges, dragging along the edge
+  (`carry.rs`), the hover card, the settings window, the notification area
+  icon (`tray.rs`), full-screen detection (`fullscreen.rs`) and configuration
+  storage.
+- **Removed**: all provider files (`claude_*.rs`, `codex.rs`, `cursor.rs`,
+  `grok.rs`, …), hooks, the event server, session and reset alerts, display in
+  the taskbar (`taskbar*.rs`) and everything that only serves AI assistants.
+- **Replaced**: the providers' data model (`usage.rs`, `state.rs`) by the
+  indicator contract and the registry of point 4, the refresh loop, and the
+  parts of the interface that list providers in a hard-coded way.
+
+**Suggested order of work**
+
+1. Get the repository and build the Windows version as it is: it must start
+   before we touch it.
+2. Remove the providers and everything that depends on them, until we get an
+   empty pill that still builds.
+3. Wire the registry and the three indicators (CPU, RAM, GPU).
+4. Clean up the hover card and the settings so that they only talk about
+   indicators.
+5. Add the dummy indicator that proves a new indicator can be added without
+   changing the interface.
+
+**Warning**: `ui/notch.html` (≈ 187 KB) and `ui/settings.html` (≈ 210 KB)
+contain a lot of logic specific to the providers. Do not rewrite them in one
+go: remove pieces and build at each step.
+
+---
+
+## 7. Message to paste into the Code mode
+
+> Read `cahier-des-charges.md`. We start from the Windows port of Codenotch
+> (<https://github.com/vinzdg/codenotch>, `windows/codenotch` folder, MIT
+> license). Keep the visual base and the behaviour of the pill (window,
+> placement, dragging along the edge, hover card, settings), remove the
+> AI assistant providers and everything that no longer makes sense, then
+> replace their data model with the indicator contract and the registry of
+> point 4. Scope of v1: CPU, RAM and GPU rings only, without administrator
+> rights. The interface must hard-code no indicator. Add a dummy indicator in
+> the tests to prove that a new indicator can be added without changing the
+> interface. Check with `cargo build` and `cargo test`, then run the
+> application to show me the result.

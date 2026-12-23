@@ -1,54 +1,49 @@
 # PerfNotch UI
 
-Interface WebView2 de PerfNotch, en HTML, CSS, SVG et JavaScript simple.
+WebView2 interface of PerfNotch, in plain HTML, CSS, SVG and JavaScript.
 
 ## Pages
 
-- **notch.html** : pastille principale. Elle dessine un anneau par indicateur à
-  partir du snapshot JSON du registre Rust (`get_indicators`, événement
-  `indicators`) : pourcentage au centre, libellé court dessous, couleur selon la
-  sévérité (`normal` / `warning` / `critical`), anneau vide et `—` si la mesure
-  manque. La carte de détail affiche le libellé, le texte et les lignes de
-  détails fournis par le snapshot ; par défaut elle s'ouvre au clic sur un
-  anneau (second clic pour la fermer, clic sur un autre anneau pour la déplacer),
-  et le réglage `details_on_click` la fait ouvrir au survol à la place. Les
-  onglets viennent de `get_tabs` et du champ `tab` de chaque snapshot : la
-  molette au-dessus de la pastille passe d'un onglet à l'autre, et l'onglet
-  affiché au démarrage suit `ui_flags.default_tab` (réglage « Onglet par
-  défaut »). Les onglets et leurs anneaux (y compris un par disque ou par
-  appareil Bluetooth) sont entièrement pilotés par les données du registre.
-  Aucun indicateur ni onglet n'est nommé ni stylé dans la page. La
-  mécanique de pastille est
-  conservée : quatre bords, déplacement le long du bord (Alt + glisser ou points
-  de préhension), orbe de réglages, repli « Show on hover », mode plein écran,
-  anticipation et styles de bordure.
-- **settings.html** : réglages en deux onglets, Apparence (affichage, carte de
-  détail, onglet par défaut, plein écran, pilule adaptative, taille, thème,
-  anticrénelage, bordure, bord, écran, recentrage) et Général (icône de zone de notification, langue,
-  version, dossier de données, crédit à Codenotch).
-- **carry.html** : surcouche dessinée pendant le déplacement de la pastille le
-  long du bord de l'écran ; elle reprend les mêmes cellules et la même palette
-  que `notch.html`.
+- **notch.html**: main pill. It draws one ring per indicator from the JSON
+  snapshot of the Rust registry (`get_indicators`, event `indicators`):
+  percentage in the centre, short label below, colour by severity
+  (`normal` / `warning` / `critical`), empty ring and `—` when the measurement
+  is missing. The detail card shows the label, the text and the detail lines
+  provided by the snapshot; by default it opens on a click on a ring (second
+  click to close it, click on another ring to move it there), and the
+  `details_on_click` setting makes it open on hover instead. Tabs come from
+  `get_tabs` and from the `tab` field of each snapshot: the mouse wheel over
+  the pill switches from one tab to the other, and the tab shown at startup
+  follows `ui_flags.default_tab` (the "Default tab" setting). Tabs and their
+  rings (including one per drive or per Bluetooth device) are entirely driven
+  by the registry data. No indicator and no tab is named or styled in the page.
+  The pill mechanics are kept: four edges, dragging along the edge (Alt + drag
+  or grip dots), settings orb, "Show on hover" fold, full-screen mode,
+  anticipation and border styles.
+- **settings.html**: settings in two tabs, Appearance (display, detail card,
+  default tab, full screen, adaptive pill, size, theme, anti-aliasing, border,
+  edge, screen, recentre) and General (notification area icon, language,
+  version, data folder, credit to Codenotch).
+- **carry.html**: overlay drawn while the pill is dragged along the edge of the
+  screen; it uses the same cells and the same palette as `notch.html`.
 
-## Anti-aliasing et bordure
+## Anti-aliasing and border
 
-Les réglages de la page s'appliquent aux deux pages :
+The page settings apply to both pages:
 
-- **Borders anti-aliasing** (`antialias_border`) : `off`, `subpixel`, `vector`
-  (contour SVG continu), `ssaa` (4x), `ssaa8x` (8x), `ultra`.
-- **Content anti-aliasing** (`antialias_internal`) : `off`, `subpixel`, `ssaa`,
+- **Borders anti-aliasing** (`antialias_border`): `off`, `subpixel`, `vector`
+  (continuous SVG outline), `ssaa` (4x), `ssaa8x` (8x), `ultra`.
+- **Content anti-aliasing** (`antialias_internal`): `off`, `subpixel`, `ssaa`,
   `ssaa8x`, `ultra`.
-- **Border thickness** : 0 à 3 px (`--edge-w`).
-- **Border opacity** : 0 à 100 %.
-- **Border colour** : couleur de `--edge` et `--rest-edge`.
-- **Open edge** : le côté de la pastille contre le bord de l'écran n'a pas de
-  trait.
+- **Border thickness**: 0 to 3 px (`--edge-w`).
+- **Border opacity**: 0 to 100%.
+- **Border colour**: colour of `--edge` and `--rest-edge`.
+- **Open edge**: the side of the pill against the screen edge has no line.
 
-## Palette et tests
+## Palette and tests
 
-`notch.html` définit deux palettes (`dark` et `light`) avec exactement les mêmes
-noms de variables ; `main.rs` vérifie qu'elles déclarent les mêmes noms et que
-les largeurs de conception (`DESIGN_W_UPRIGHT=360`, `DESIGN_W_FLAT=650`)
-correspondent aux fenêtres Rust. Le test du registre vérifie qu'aucun nom
-d'indicateur n'est écrit en dur dans `notch.html`, `settings.html` ou
-`carry.html`.
+`notch.html` defines two palettes (`dark` and `light`) with exactly the same
+variable names; `main.rs` checks that they declare the same names and that the
+design widths (`DESIGN_W_UPRIGHT=360`, `DESIGN_W_FLAT=650`) match the Rust
+windows. The registry test checks that no indicator name is hard-coded in
+`notch.html`, `settings.html` or `carry.html`.
