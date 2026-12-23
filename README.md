@@ -15,6 +15,7 @@ The application builds and runs on Windows only.
 
 Download the latest installer from the
 [Releases page](https://github.com/Njoyytb/PerfNotch/releases/latest).
+For a step-by-step walkthrough with screenshots, see [`INSTALL.md`](INSTALL.md).
 
 - Windows 10 or 11, 64-bit. WebView2 is present by default on Windows 11; the
   installer adds it when it is missing.
@@ -36,6 +37,16 @@ then **Run anyway**.
 ```sh
 npx --yes @tauri-apps/cli@2 build
 ```
+
+## Screenshots
+
+| Main tab | Network tab | Temperature tab |
+| --- | --- | --- |
+| <img src="docs/images/demo/main.png" width="300" alt="Main tab with the CPU detail card open"> | <img src="docs/images/demo/network.png" width="300" alt="Network tab with the ping detail card open"> | <img src="docs/images/demo/temperature.png" width="300" alt="Temperature tab with the GPU detail card open"> |
+
+Settings window (Appearance tab):
+
+![PerfNotch Settings, Appearance tab](docs/images/demo/settings-appearance.png)
 
 ## Structure
 
