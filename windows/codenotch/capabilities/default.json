@@ -1,0 +1,14 @@
+{
+  "identifier": "default",
+  "description": "PerfNotch notch, settings and carry overlay windows: core APIs (event.listen for indicator broadcasts), frameless settings dragging and closing.",
+  "windows": [
+    "notch",
+    "settings",
+    "carry"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close"
+  ]
+}
