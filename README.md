@@ -27,7 +27,7 @@ Download the latest installer from the
 - `windows/codenotch/`: Rust + Tauri 2 (WebView2) application, icons and HTML
   pages of the interface.
 - `windows/Cargo.toml`: Cargo workspace and release profile.
-- `cahier-des-charges.md`: specification of v1.
+- `specification.md`: the original v1 specification.
 
 Detailed documentation: [`windows/codenotch/README.md`](windows/codenotch/README.md).
 

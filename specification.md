@@ -190,7 +190,7 @@ go: remove pieces and build at each step.
 
 ## 7. Message to paste into the Code mode
 
-> Read `cahier-des-charges.md`. We start from the Windows port of Codenotch
+> Read `specification.md`. We start from the Windows port of Codenotch
 > (<https://github.com/vinzdg/codenotch>, `windows/codenotch` folder, MIT
 > license). Keep the visual base and the behaviour of the pill (window,
 > placement, dragging along the edge, hover card, settings), remove the
