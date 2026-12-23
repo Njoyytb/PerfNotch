@@ -45,26 +45,43 @@ fn tooltip(app: &AppHandle) -> String {
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let lang = language(app);
     let lines = menu_lines(app);
-    let menu = build_menu_from(app, &lang, &lines)?;
+    let built = build_menu(app, &lang, &lines)?;
     let mut builder = TrayIconBuilder::with_id("main");
     if let Some(icon) = crate::trayicon::app_mark() {
         builder = builder.icon(icon);
     }
     builder
         .tooltip(&tooltip(app))
-        .menu(&menu)
+        .menu(&built.menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, ev| handle(app, ev.id().as_ref()))
         .build(app)?;
-    *SHOWN.lock().unwrap() = Some((lang, lines));
+    *MENU.lock().unwrap() = Some(built.state);
     Ok(())
 }
 
-fn build_menu_from(
+/// The indicator lines of the tray menu, kept so a new reading updates their text in place.
+/// Replacing the menu itself destroys its handle, which closes the popup the moment it opens:
+/// the readings change every second, so the menu is only rebuilt when its shape or language does.
+struct TrayMenu {
+    lang: String,
+    ids: Vec<String>,
+    items: Vec<tauri::menu::MenuItem<Wry>>,
+    texts: Vec<String>,
+}
+
+struct BuiltMenu {
+    menu: Menu<Wry>,
+    state: TrayMenu,
+}
+
+static MENU: std::sync::Mutex<Option<TrayMenu>> = std::sync::Mutex::new(None);
+
+fn build_menu(
     app: &AppHandle,
     lang: &str,
     lines: &[(String, String, bool)],
-) -> tauri::Result<Menu<Wry>> {
+) -> tauri::Result<BuiltMenu> {
     let mut items: Vec<tauri::menu::MenuItem<Wry>> = Vec::new();
     for (id, text, enabled) in lines {
         items.push(MenuItemBuilder::with_id(id.clone(), text.clone()).enabled(*enabled).build(app)?);
@@ -78,32 +95,48 @@ fn build_menu_from(
     if !items.is_empty() {
         menu = menu.separator();
     }
-    menu.item(&settings).separator().item(&quit).build()
+    let menu = menu.item(&settings).separator().item(&quit).build()?;
+    let state = TrayMenu {
+        lang: lang.to_string(),
+        ids: lines.iter().map(|(id, _, _)| id.clone()).collect(),
+        items,
+        texts: lines.iter().map(|(_, text, _)| text.clone()).collect(),
+    };
+    Ok(BuiltMenu { menu, state })
 }
 
-/// What the menu last showed, so an unchanged refresh leaves it alone.
-static SHOWN: std::sync::Mutex<Option<(String, Vec<(String, String, bool)>)>> = std::sync::Mutex::new(None);
-
-/// Rebuilds the tray menu, always on the main thread, and only when a line changed.
+/// Updates the tray menu on the main thread: text in place when its shape and language are the
+/// same, a rebuild only when they changed.
 pub fn refresh_menu(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Some(tray) = handle.tray_by_id("main") {
-            let lang = language(&handle);
-            let lines = menu_lines(&handle);
-            let key = (lang.clone(), lines.clone());
-            if SHOWN.lock().unwrap().as_ref() == Some(&key) {
-                let _ = tray.set_tooltip(Some(&tooltip(&handle)));
-                return;
-            }
-            match build_menu_from(&handle, &lang, &lines) {
-                Ok(menu) => {
-                    let _ = tray.set_menu(Some(menu));
-                    let _ = tray.set_tooltip(Some(&tooltip(&handle)));
-                    *SHOWN.lock().unwrap() = Some(key);
+        let Some(tray) = handle.tray_by_id("main") else { return };
+        let lang = language(&handle);
+        let lines = menu_lines(&handle);
+        let _ = tray.set_tooltip(Some(&tooltip(&handle)));
+        let mut current = MENU.lock().unwrap();
+        let same_shape = current.as_ref().is_some_and(|m| {
+            m.lang == lang
+                && m.ids.len() == lines.len()
+                && m.ids.iter().zip(&lines).all(|(id, (line_id, _, _))| id == line_id)
+        });
+        if same_shape {
+            if let Some(m) = current.as_mut() {
+                for ((item, (_, text, _)), shown) in m.items.iter().zip(&lines).zip(m.texts.iter_mut()) {
+                    if shown != text {
+                        let _ = item.set_text(text);
+                        *shown = text.clone();
+                    }
                 }
-                Err(e) => crate::applog(&format!("tray menu: {e}")),
             }
+            return;
+        }
+        match build_menu(&handle, &lang, &lines) {
+            Ok(built) => {
+                let _ = tray.set_menu(Some(built.menu));
+                *current = Some(built.state);
+            }
+            Err(e) => crate::applog(&format!("tray menu: {e}")),
         }
     });
 }
