@@ -46,8 +46,8 @@ Windows SmartScreen and some antivirus engines can flag the unsigned
 installer as a false positive. In the SmartScreen window, choose **More info**,
 then **Run anyway**.
 
-- Installer of release v0.1.1 (`PerfNotch_0.1.1_x64-setup.exe`) SHA-256:
-  `5edb4b0d58b989d61c73a079eec509fdaa9872ae7565172e210103fd04da743b`
+- Installer of release v0.1.2 (`PerfNotch_0.1.2_x64-setup.exe`) SHA-256:
+  `f508f082fa0c63adc3cd115e6bc3c37a86460f710c60fc35b2af329b6c5902e3`
 - Source code: <https://github.com/Njoyytb/PerfNotch>
 - Build command, in `windows/codenotch`:
 
