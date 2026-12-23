@@ -18,9 +18,24 @@ Download the latest installer from the
 
 - Windows 10 or 11, 64-bit. WebView2 is present by default on Windows 11; the
   installer adds it when it is missing.
-- The installer is not code-signed yet. Windows SmartScreen may show a warning:
-  choose **More info**, then **Run anyway**.
+- The installer is not code-signed yet: see
+  [SmartScreen / false positives](#smartscreen--false-positives).
 - No administrator rights are needed.
+
+## SmartScreen / false positives
+
+Windows SmartScreen and some antivirus engines can flag the unsigned
+installer as a false positive. In the SmartScreen window, choose **More info**,
+then **Run anyway**.
+
+- Installer of release v0.1.0 (`PerfNotch_0.1.0_x64-setup.exe`) SHA-256:
+  `ffbec53052b48e645811bb06c37f82117b8b6dcc6d395ec81645ba60762511f8`
+- Source code: <https://github.com/Njoyytb/PerfNotch>
+- Build command, in `windows/codenotch`:
+
+```sh
+npx --yes @tauri-apps/cli@2 build
+```
 
 ## Structure
 
