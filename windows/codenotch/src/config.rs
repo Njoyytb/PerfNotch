@@ -25,8 +25,9 @@ pub struct Config {
     /// notch is on and never written again. `notch_along` replaces it.
     #[serde(default = "default_notch_y", skip_serializing)]
     pub notch_y: f64,
-    /// Where along each edge the notch sits: the window centre as a fraction of that edge's span in
-    /// the work area, 0 = top/left, 1 = bottom/right, 0.5 = centred.
+    /// Where along each edge the notch sits, as a travel ratio of the pill between the edge's two
+    /// corners: 0 = resting against the first corner (top/left), 1 = against the second
+    /// (bottom/right), 0.5 = centred. The free run is the edge minus the pill length.
     #[serde(default)]
     pub notch_along: BTreeMap<String, f64>,
     /// Which screen edge the notch is pinned to: "top" (the default), "left", "right" or "bottom".
@@ -41,6 +42,10 @@ pub struct Config {
     /// Which appearance the pages draw in: "system", "light" or "dark".
     #[serde(default = "default_theme", deserialize_with = "deserialize_theme_or_system")]
     pub theme: String,
+    /// The active theme: a built-in preset id or a custom theme id from themes.json. An id that
+    /// no longer exists falls back to "default".
+    #[serde(default = "default_theme_id")]
+    pub theme_id: String,
     /// false = the pill is hidden; the tray icon is then the only way in.
     #[serde(default = "yes")]
     pub notch_visible: bool,
@@ -81,6 +86,27 @@ pub struct Config {
     pub border_color: String,
     #[serde(default = "default_border_opacity")]
     pub border_opacity: f64,
+    /// Folded pill surface opacity (8.4): 0.0–1.0, whole percentages rounded to 0.01.
+    #[serde(default = "default_pill_opacity")]
+    pub pill_opacity_folded: f64,
+    /// Open pill and card surface opacity (8.4): 0.0–1.0, whole percentages rounded to 0.01.
+    #[serde(default = "default_pill_opacity")]
+    pub pill_opacity_unfolded: f64,
+    /// "standard" (the theme's solid surfaces) or "glass" (Liquid Glass, 8.5).
+    #[serde(default = "default_material")]
+    pub material: String,
+    /// true = the theme's `border` and `border_rest` tokens outline the pill; false = custom border.
+    #[serde(default = "yes")]
+    pub border_follow_theme: bool,
+    /// Pill width on screen (8.1): 0.60–1.40 in steps of 0.05, 1.0 = the designed width.
+    #[serde(default = "default_pill_dim")]
+    pub pill_width: f64,
+    /// Pill height on screen (8.1): 0.60–1.40 in steps of 0.05, 1.0 = the designed height.
+    #[serde(default = "default_pill_dim")]
+    pub pill_height: f64,
+    /// true = Liquid Glass draws the soft glint that follows the pointer (8.5).
+    #[serde(default = "yes")]
+    pub glass_glint: bool,
 }
 
 fn default_notch_y() -> f64 {
@@ -146,6 +172,15 @@ fn default_scale() -> f64 {
 }
 fn default_theme() -> String {
     "system".into()
+}
+pub fn default_theme_id() -> String {
+    "default".into()
+}
+/// Empty or blank ids fall back to Default; whether the id names a real theme is decided by the
+/// theme store, which also falls back to Default.
+pub fn theme_id_or_default(value: &str) -> String {
+    let id = value.trim();
+    if id.is_empty() { default_theme_id() } else { id.to_string() }
 }
 
 /// An unreadable value follows Windows, which is what someone who never opened this row gets.
@@ -224,6 +259,59 @@ pub fn clamp_border_opacity(value: f64) -> f64 {
         default_border_opacity()
     }
 }
+pub fn default_pill_opacity() -> f64 {
+    1.0
+}
+pub fn clamp_pill_opacity(value: f64) -> f64 {
+    if value.is_finite() {
+        (value.clamp(0.0, 1.0) * 100.0).round() / 100.0
+    } else {
+        default_pill_opacity()
+    }
+}
+pub const PILL_DIM_MIN: f64 = 0.6;
+pub const PILL_DIM_MAX: f64 = 1.4;
+/// Pill width and height multipliers, 0.60–1.40 in steps of 0.05.
+pub fn default_pill_dim() -> f64 {
+    1.0
+}
+pub fn clamp_pill_dim(value: f64) -> f64 {
+    if value.is_finite() {
+        (value.clamp(PILL_DIM_MIN, PILL_DIM_MAX) * 20.0).round() / 20.0
+    } else {
+        default_pill_dim()
+    }
+}
+pub fn default_material() -> String {
+    "standard".into()
+}
+pub fn material_or_default(value: &str) -> String {
+    match value {
+        "standard" | "glass" => value.to_string(),
+        _ => default_material(),
+    }
+}
+
+/// Border migration (8.8): a config saved before `border_follow_theme` existed follows the theme
+/// border when its saved border is the factory default (#ffffff in any case, opacity 0.15 within
+/// 0.005); any other saved border stays as a custom border. A config that already carries the
+/// field keeps its stored choice.
+fn migrate_border_follow_theme(cfg: &mut Config, raw: Option<&str>) {
+    let Some(value) = raw.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()) else {
+        cfg.border_follow_theme = true;
+        return;
+    };
+    let Some(obj) = value.as_object() else {
+        cfg.border_follow_theme = true;
+        return;
+    };
+    if obj.contains_key("border_follow_theme") {
+        return;
+    }
+    let factory_colour = cfg.border_color.trim().eq_ignore_ascii_case("#ffffff");
+    let factory_opacity = (cfg.border_opacity - default_border_opacity()).abs() <= 0.005 + 1e-9;
+    cfg.border_follow_theme = factory_colour && factory_opacity;
+}
 
 fn default_lang() -> String {
     "auto".into()
@@ -239,6 +327,7 @@ impl Default for Config {
             notch_monitor: None,
             scale: default_scale(),
             theme: default_theme(),
+            theme_id: default_theme_id(),
             notch_visible: true,
             notch_on_hover: true,
             details_on_click: true,
@@ -254,6 +343,13 @@ impl Default for Config {
             border_thickness: default_border_thickness(),
             border_color: default_border_color(),
             border_opacity: default_border_opacity(),
+            pill_opacity_folded: default_pill_opacity(),
+            pill_opacity_unfolded: default_pill_opacity(),
+            material: default_material(),
+            border_follow_theme: true,
+            pill_width: default_pill_dim(),
+            pill_height: default_pill_dim(),
+            glass_glint: true,
         }
     }
 }
@@ -300,6 +396,7 @@ pub fn load() -> Config {
     };
     keep_open_on_upgrade(&mut cfg, raw.as_deref());
     carry_shared_position(&mut cfg);
+    migrate_border_follow_theme(&mut cfg, raw.as_deref());
 
     // Both hidden would leave the app unreachable: no pill, no tray icon, no way to open settings.
     if !cfg.notch_visible && !cfg.tray_visible {
@@ -309,6 +406,7 @@ pub fn load() -> Config {
     cfg.notch_edge = edge_or_default(&cfg.notch_edge);
     cfg.scale = snap_scale(cfg.scale);
     cfg.theme = theme_or_system(&cfg.theme);
+    cfg.theme_id = theme_id_or_default(&cfg.theme_id);
     cfg.default_tab = crate::indicators::tab_or_default(&cfg.default_tab);
 
     let has_split_aa = raw
@@ -330,6 +428,11 @@ pub fn load() -> Config {
     cfg.border_thickness = clamp_border_thickness(cfg.border_thickness);
     cfg.border_color = border_color_or_default(&cfg.border_color);
     cfg.border_opacity = clamp_border_opacity(cfg.border_opacity);
+    cfg.pill_opacity_folded = clamp_pill_opacity(cfg.pill_opacity_folded);
+    cfg.pill_opacity_unfolded = clamp_pill_opacity(cfg.pill_opacity_unfolded);
+    cfg.material = material_or_default(&cfg.material);
+    cfg.pill_width = clamp_pill_dim(cfg.pill_width);
+    cfg.pill_height = clamp_pill_dim(cfg.pill_height);
     cfg
 }
 
@@ -347,7 +450,7 @@ pub fn save_checked(cfg: &Config) -> Result<(), String> {
 }
 
 /// Never expose a truncated JSON file.
-fn write_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -373,7 +476,9 @@ fn write_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> 
 mod tests {
     use super::{
         antialias_border_or_default, antialias_internal_or_default, carry_shared_position,
-        edge_or_default, keep_open_on_upgrade, snap_scale, theme_or_system, without_bom, Config,
+        clamp_pill_dim, clamp_pill_opacity, edge_or_default, keep_open_on_upgrade, material_or_default,
+        migrate_border_follow_theme, snap_scale, theme_id_or_default, theme_or_system, without_bom,
+        Config,
     };
 
     #[test]
@@ -525,6 +630,17 @@ mod tests {
     }
 
     #[test]
+    fn the_theme_id_defaults_to_default_and_a_saved_choice_is_kept() {
+        let old: Config = serde_json::from_str(r#"{"notch_visible":true}"#).unwrap();
+        assert_eq!(old.theme_id, "default", "a config saved before themes existed uses Default");
+        let picked: Config = serde_json::from_str(r#"{"theme_id":"c-1a2b3c4d"}"#).unwrap();
+        assert_eq!(picked.theme_id, "c-1a2b3c4d");
+        assert_eq!(theme_id_or_default("  "), "default");
+        assert_eq!(theme_id_or_default(" amber "), "amber");
+        assert_eq!(Config::default().theme_id, "default");
+    }
+
+    #[test]
     fn theme_values_are_kept_or_fall_back_to_system() {
         assert_eq!(theme_or_system("light"), "light");
         assert_eq!(theme_or_system("dark"), "dark");
@@ -567,5 +683,103 @@ mod tests {
         assert_eq!(def.antialias_internal, "ssaa");
         assert!((def.border_thickness - 2.5).abs() < 1e-6);
         assert!((def.border_opacity - 0.15).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pill_opacity_material_and_border_follow_theme_default_to_the_current_look() {
+        let def = Config::default();
+        assert_eq!(def.pill_opacity_folded, 1.0);
+        assert_eq!(def.pill_opacity_unfolded, 1.0);
+        assert_eq!(def.material, "standard");
+        assert!(def.border_follow_theme, "a fresh install uses the theme border");
+        let old: Config = serde_json::from_str(r#"{"notch_visible":true}"#).unwrap();
+        assert_eq!(old.pill_opacity_folded, 1.0);
+        assert_eq!(old.pill_opacity_unfolded, 1.0);
+        assert_eq!(old.material, "standard");
+
+        // Whole percentages, 0.0–1.0, rounded to 0.01; an unreadable value is 100 %.
+        assert_eq!(clamp_pill_opacity(0.456), 0.46);
+        assert_eq!(clamp_pill_opacity(0.0), 0.0);
+        assert_eq!(clamp_pill_opacity(1.5), 1.0);
+        assert_eq!(clamp_pill_opacity(-2.0), 0.0);
+        assert_eq!(clamp_pill_opacity(f64::NAN), 1.0);
+        assert_eq!(clamp_pill_opacity(f64::INFINITY), 1.0);
+
+        // Only the two material names are kept; anything else is Standard.
+        assert_eq!(material_or_default("standard"), "standard");
+        assert_eq!(material_or_default("glass"), "glass");
+        assert_eq!(material_or_default("Glass"), "standard");
+        assert_eq!(material_or_default(""), "standard");
+        let stored: Config = serde_json::from_str(
+            r#"{"pill_opacity_folded":0.4,"pill_opacity_unfolded":0.85,"material":"glass","border_follow_theme":false}"#,
+        )
+        .unwrap();
+        assert_eq!(clamp_pill_opacity(stored.pill_opacity_folded), 0.4);
+        assert_eq!(clamp_pill_opacity(stored.pill_opacity_unfolded), 0.85);
+        assert_eq!(material_or_default(&stored.material), "glass");
+        assert!(!stored.border_follow_theme);
+
+        // Pill width and height: 0.60–1.40 in steps of 0.05, 100 % and the pointer glint by default.
+        assert_eq!(def.pill_width, 1.0);
+        assert_eq!(def.pill_height, 1.0);
+        assert!(def.glass_glint, "the pointer glint is on by default");
+        let old_dims: Config = serde_json::from_str(r#"{"notch_visible":true}"#).unwrap();
+        assert_eq!((old_dims.pill_width, old_dims.pill_height), (1.0, 1.0));
+        assert!(old_dims.glass_glint);
+        assert_eq!(clamp_pill_dim(0.2), 0.6);
+        assert_eq!(clamp_pill_dim(2.0), 1.4);
+        assert_eq!(clamp_pill_dim(1.13), 1.15);
+        assert_eq!(clamp_pill_dim(0.97), 0.95);
+        assert_eq!(clamp_pill_dim(f64::NAN), 1.0);
+        let sized: Config = serde_json::from_str(
+            r#"{"pill_width":1.2,"pill_height":0.85,"glass_glint":false}"#,
+        )
+        .unwrap();
+        assert_eq!((sized.pill_width, sized.pill_height), (1.2, 0.85));
+        assert!(!sized.glass_glint);
+    }
+
+    fn migrated(raw: &str) -> Config {
+        let mut cfg: Config = serde_json::from_str(raw).unwrap();
+        migrate_border_follow_theme(&mut cfg, Some(raw));
+        cfg
+    }
+
+    #[test]
+    fn border_migration_follows_theme_only_for_factory_defaults() {
+        let mut fresh = Config::default();
+        fresh.border_follow_theme = false;
+        migrate_border_follow_theme(&mut fresh, None);
+        assert!(fresh.border_follow_theme, "a fresh install follows the theme border");
+
+        // Saved before the field existed, with the factory border: theme border.
+        assert!(migrated(r#"{"notch_visible":true}"#).border_follow_theme);
+        assert!(migrated(r##"{"border_color":"#ffffff","border_opacity":0.15}"##).border_follow_theme);
+        assert!(migrated(r##"{"border_color":"#FFFFFF","border_opacity":0.15}"##).border_follow_theme);
+        // Within 0.005 of 0.15, both sides, boundary included.
+        for opacity in [0.145, 0.149, 0.151, 0.154, 0.155] {
+            let cfg = migrated(&format!(r##"{{"border_color":"#ffffff","border_opacity":{opacity}}}"##));
+            assert!(cfg.border_follow_theme, "{opacity} is within the tolerance");
+        }
+        for opacity in [0.0, 0.1, 0.144, 0.156, 0.2, 1.0] {
+            let cfg = migrated(&format!(r##"{{"border_color":"#ffffff","border_opacity":{opacity}}}"##));
+            assert!(!cfg.border_follow_theme, "{opacity} is outside the tolerance and stays custom");
+        }
+
+        // A customised border is kept as a custom border.
+        let custom_colour = migrated(r##"{"border_color":"#00ff00","border_opacity":0.15}"##);
+        assert!(!custom_colour.border_follow_theme);
+        assert_eq!(custom_colour.border_color, "#00ff00");
+        let custom_opacity = migrated(r##"{"border_color":"#ffffff","border_opacity":0.4}"##);
+        assert!(!custom_opacity.border_follow_theme);
+        assert_eq!(custom_opacity.border_opacity, 0.4);
+
+        // A config that already carries the field keeps its stored choice either way.
+        assert!(!migrated(r#"{"border_follow_theme":false}"#).border_follow_theme);
+        assert!(migrated(r##"{"border_follow_theme":true,"border_color":"#123456","border_opacity":0.5}"##).border_follow_theme);
+        // A config that is not an object (never written by the app) follows the defaults.
+        let mut odd = Config { border_follow_theme: false, ..Default::default() };
+        migrate_border_follow_theme(&mut odd, Some("[]"));
+        assert!(odd.border_follow_theme);
     }
 }

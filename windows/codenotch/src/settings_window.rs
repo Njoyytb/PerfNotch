@@ -1,14 +1,18 @@
 //! The settings window. Created when it is opened and destroyed when it is closed, so no second
-//! WebView sits hidden for the life of the app. Frameless over Windows 11's Mica, the closest
-//! Windows material to the Mac's window vibrancy, and told what the page cannot read for itself:
-//! whether Mica is there to draw on, and the accent colour.
+//! WebView sits hidden for the life of the app. Frameless and transparent so the active theme
+//! paints it (Standard) or Liquid Glass blurs the desktop behind it through the native host
+//! backdrop, the same way the notch does.
 
-use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+use windows_core_061::Interface;
 
 const LABEL: &str = "settings";
 /// Mica arrived with Windows 11's first build.
 const FIRST_MICA_BUILD: u32 = 22000;
+/// Transparent margin round the card, in logical pixels, where the page draws its drop shadow
+/// (settings.html `--win-gap`). The window is the card plus this margin on every side.
+pub(crate) const SHADOW_PAD: f64 = 14.0;
 
 /// Always built on a later turn of the event loop. A window built inside a synchronous command
 /// deadlocks WebView2 and comes up blank, and asking `run_on_main_thread` from the main thread —
@@ -26,6 +30,8 @@ fn open_now(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        // Shown again: the pill goes back to its preview (8.6).
+        crate::set_settings_preview(app, true);
         return;
     }
     let monitor = app.get_webview_window("notch")
@@ -39,11 +45,21 @@ fn open_now(app: &AppHandle) {
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("settings.html".into()))
         .title("PerfNotch Settings")
         .inner_size(width, height)
-        .min_inner_size(width.min(560.0), height.min(400.0))
+        .min_inner_size(width.min(560.0 + 2.0 * SHADOW_PAD), height.min(400.0 + 2.0 * SHADOW_PAD))
         .resizable(true)
-        .maximizable(true)
+        // Not maximizable: the page draws the rounded card and its shadow inside a transparent
+        // margin, which would show as a floating card with empty bands on every screen edge when
+        // maximized (8.6). Resizing and snapping still work.
+        .maximizable(false)
         .decorations(false)
-        .shadow(true)
+        // No DWM shadow: it would frame the transparent window rectangle. The page draws the rounded
+        // card and its soft shadow inside the transparent margin instead (8.6).
+        .shadow(false)
+        // Settings is an app window, not a page in a browser (harden(), 8.6).
+        .devtools(false)
+        // Transparent in every material: Standard paints the theme's colours itself, Liquid Glass
+        // lets the host backdrop (glass.rs) blur the desktop behind the page.
+        .transparent(true)
         .center()
         // Shown by `settings_ready` once the page has drawn its first state. Shown at once, WebView2
         // paints white before the page does, and every switch slides from off to its real value.
@@ -53,14 +69,17 @@ fn open_now(app: &AppHandle) {
     let theme = crate::theme_choice(app);
     builder = builder
         .theme(theme)
+        .initialization_script(gap_script())
         .initialization_script(crate::theme_script(crate::resolved_theme(app)));
-    // Without Mica the window stays opaque and the page draws solid surfaces instead
-    if has_mica() {
-        builder = builder.transparent(true).effects(EffectsBuilder::new().effect(mica_for(theme)).build());
-    }
     match builder.build() {
         // A page that never reports ready must not leave the window open but invisible
         Ok(w) => {
+            // Its own host backdrop layer: empty while the material is Standard, the card clipped to
+            // its rounded glass surface while it is Liquid Glass.
+            crate::glass::attach(&w);
+            harden(&w);
+            // Built: the pill is held open as a live preview while Settings is there.
+            crate::set_settings_preview(app, true);
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(3));
                 if !w.is_visible().unwrap_or(true) {
@@ -72,15 +91,56 @@ fn open_now(app: &AppHandle) {
     }
 }
 
+/// The card's transparent shadow margin, written on the page's root as `--win-gap`: the same
+/// `SHADOW_PAD` the window size and minimum size are built from, so the window and the card agree
+/// by construction (the CSS 14px value is only the fallback before this script runs).
+fn gap_script() -> String {
+    format!(
+        "(function g(){{const d=document.documentElement;if(d){{d.style.setProperty('--win-gap','{}px');}}else{{document.addEventListener('readystatechange',g,{{once:true}});}}}})();",
+        SHADOW_PAD
+    )
+}
+
+/// The window's logical size for a work area: the card (at most 800 x 600, leaving room in the work
+/// area for the shadow) plus the transparent shadow margin on every side.
 fn settings_size(width: u32, height: u32, scale: f64) -> (f64, f64) {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-    ((width as f64 / scale - 32.0).clamp(1.0, 800.0),
-     (height as f64 / scale - 32.0).clamp(1.0, 600.0))
+    let card = ((width as f64 / scale - 32.0).clamp(1.0, 800.0),
+                (height as f64 / scale - 32.0).clamp(1.0, 600.0));
+    (card.0 + 2.0 * SHADOW_PAD, card.1 + 2.0 * SHADOW_PAD)
+}
+
+/// Makes the Settings WebView behave like an app window, not a page in a browser: no right-click
+/// menu, no developer tools, no status bar or zoom control, and no browser accelerator keys
+/// (Ctrl+R, F5, Ctrl+P, F12). The page also cancels `contextmenu` and those keys itself, so the
+/// two hold each other up. Called when the window is built and again when the page reports ready,
+/// because WebView2's settings are only reachable once the controller has a CoreWebView2.
+fn harden(w: &tauri::WebviewWindow) {
+    let _ = w.with_webview(|webview| {
+        let result = (|| -> windows_core_061::Result<()> {
+            let core = unsafe { webview.controller().CoreWebView2() }?;
+            let settings = unsafe { core.Settings() }?;
+            unsafe {
+                settings.SetAreDefaultContextMenusEnabled(false)?;
+                settings.SetAreDevToolsEnabled(false)?;
+                settings.SetIsStatusBarEnabled(false)?;
+                settings.SetIsZoomControlEnabled(false)?;
+            }
+            let settings3: ICoreWebView2Settings3 = settings.cast()?;
+            unsafe { settings3.SetAreBrowserAcceleratorKeysEnabled(false)?; }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => crate::applog("settings webview: context menu, devtools and shortcuts off"),
+            Err(e) => crate::applog(&format!("settings webview: not ready yet ({e})")),
+        }
+    });
 }
 
 #[tauri::command]
 pub fn settings_ready(app: AppHandle) {
     if let Some(w) = app.get_webview_window(LABEL) {
+        harden(&w);
         reveal(&w);
     }
 }
@@ -121,29 +181,6 @@ pub fn open_author_page() {
     use std::os::windows::process::CommandExt;
     cmd.creation_flags(0x0800_0000);
     let _ = cmd.spawn();
-}
-
-/// Keeps Mica on the same side as the page above it.
-///
-/// Plain `Effect::Mica` follows the Windows setting, which is right for "System" and wrong for the
-/// other two: a light page over dark Mica reads as a bug. Nothing to do without Mica, where the page
-/// draws its own opaque surfaces.
-pub fn follow_theme(app: &AppHandle, theme: Option<tauri::Theme>) {
-    let Some(w) = app.get_webview_window(LABEL) else { return };
-    if !has_mica() {
-        return;
-    }
-    let _ = w.set_effects(EffectsBuilder::new().effect(mica_for(theme)).build());
-}
-
-/// Plain `Mica` follows the Windows setting, which is right for "System" and wrong for the other
-/// two: a light page over dark Mica reads as a bug.
-fn mica_for(theme: Option<tauri::Theme>) -> Effect {
-    match theme {
-        Some(tauri::Theme::Light) => Effect::MicaLight,
-        Some(tauri::Theme::Dark) => Effect::MicaDark,
-        _ => Effect::Mica,
-    }
 }
 
 fn has_mica() -> bool {
@@ -198,9 +235,11 @@ mod tests {
 
     #[test]
     fn settings_fit_the_work_area_in_logical_pixels() {
-        assert_eq!(super::settings_size(1920, 1040, 1.25), (800.0, 600.0));
-        assert_eq!(super::settings_size(1280, 720, 2.0), (608.0, 328.0));
-        assert_eq!(super::settings_size(800, 600, 1.5), (800.0 / 1.5 - 32.0, 368.0));
+        // The window is the card plus the transparent shadow margin on every side (8.6).
+        let pad = 2.0 * super::SHADOW_PAD;
+        assert_eq!(super::settings_size(1920, 1040, 1.25), (800.0 + pad, 600.0 + pad));
+        assert_eq!(super::settings_size(1280, 720, 2.0), (608.0 + pad, 328.0 + pad));
+        assert_eq!(super::settings_size(800, 600, 1.5), (800.0 / 1.5 - 32.0 + pad, 368.0 + pad));
     }
 
     #[test]

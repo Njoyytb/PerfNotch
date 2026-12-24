@@ -7,15 +7,24 @@
      (carry.rs). Click-through and never focused: Rust sets both on the window. The notch's own page
      is empty meanwhile, so what is drawn here has to be that notch to the pixel: the palette and the
      cells below are notch.html's, and test-light-surface.cjs holds the two to each other. */
+  /* The same 15 colour tokens as notch.html (8.2): the active theme applies to the carried
+     notch too, and Liquid Glass gives it the same translucent tint, sheen and rim. applyCarryLook()
+     writes --surf / --edge-live from the tokens and the opacity. */
   :root{
-    --pill:#000; --edge:#2e2e2e; --track:#303030; --hole:#2a2a2a;
-    --ample:#00FF88; --watch:#FF9F0A; --crit:#FF3F00;
-    --ink:#ffffff; --ink-2:#e8e8ea; --ink-dim:#808080;
+    --background:#000000; --border:#2e2e2e; --border_rest:#5c5c5c; --hole:#2a2a2a; --track:#303030;
+    --ok:#00ff88; --warning:#ff9f0a; --critical:#ff3f00;
+    --text:#ffffff; --text_secondary:#e8e8ea; --text_muted:#808080;
+    --card:#0a0a0a; --card_rule:#1e1e1e; --glass:#1c1c22; --glass_shine:#ffffff;
+    --pill:var(--background); --edge:var(--border); --ample:var(--ok); --watch:var(--warning); --crit:var(--critical);
+    --ink:var(--text); --ink-2:var(--text_secondary); --ink-dim:var(--text_muted);
+    --surf:var(--background); --edge-live:var(--border);
+    --pill-rs:1; --ring:calc(44px * var(--pill-rs));
   }
   :root[data-theme="light"]{
-    --pill:#f5f5f7; --edge:#d2d2d7; --track:rgba(0,0,0,.16); --hole:#ffffff;
-    --ample:#00A356; --watch:#C77700; --crit:#FF3F00;
-    --ink:#1d1d1f; --ink-2:#1d1d1f; --ink-dim:#6b6b6b;
+    --background:#f5f5f7; --border:#d2d2d7; --border_rest:#86868b; --hole:#ffffff; --track:#d6d6d6;
+    --ok:#00a356; --warning:#c77700; --critical:#ff3f00;
+    --text:#1d1d1f; --text_secondary:#1d1d1f; --text_muted:#6b6b6b;
+    --card:#ffffff; --card_rule:#e8e8ec; --glass:#ffffff; --glass_shine:#ffffff;
   }
   *{box-sizing:border-box}
   html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;user-select:none;cursor:default}
@@ -24,22 +33,21 @@
      every pixel of the screen redrawn every frame, which stuttered. It may reach past the screen's
      edge, where the goo's blur needs the body to go on, or it eats back into the edge. */
   svg#body{position:absolute;left:0;top:0;width:1px;height:1px;overflow:hidden;will-change:transform}
-  #notch{fill:var(--pill);stroke:var(--edge);stroke-width:1}
+  #notch{fill:var(--surf);stroke:var(--edge-live);stroke-width:1}
   #parts path{fill:#000}
-  .rim{flood-color:var(--edge)} .fill{flood-color:var(--pill)}
-  #handle .dot{fill:var(--pill);stroke:var(--edge);stroke-width:1}
-  #orbPlainDisc{fill:var(--pill);stroke:var(--edge);stroke-width:1}
+  .rim{flood-color:var(--edge-live)} .fill{flood-color:var(--surf)}
+  #handle .dot{fill:var(--surf);stroke:var(--edge-live);stroke-width:1}
+  #orbPlainDisc{fill:var(--surf);stroke:var(--edge-live);stroke-width:1}
   #orbLiquid path{fill:none;stroke:#000;stroke-linecap:round}
   #orbLiquid #orbNeck,#orbLiquid circle{fill:#000;stroke:none}
   .slot{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
 
   /* notch.html's cells */
-  .cell{display:flex;flex-direction:column;align-items:center;gap:4px}
-  :root{--ring:44px;--k:calc(44 / 56)}
+  .cell{display:flex;flex-direction:column;align-items:center;gap:calc(4px * var(--pill-rs))}
   .ringwrap{position:relative;width:var(--ring);height:var(--ring)}
   .ringwrap > svg.ring{position:absolute;inset:0;overflow:visible}
-  .pct{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:-.2px}
-  .lab{font-size:10px;font-weight:600;color:var(--ink-dim);letter-spacing:.4px;line-height:1}
+  .pct{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:calc(12px * var(--pill-rs));font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+  .lab{font-size:calc(10px * var(--pill-rs));font-weight:600;color:var(--ink-dim);letter-spacing:.4px;line-height:1}
 </style>
 </head>
 <body>
@@ -69,8 +77,23 @@
       <feMerge><feMergeNode in="rim"/><feMergeNode in="body"/></feMerge>
     </filter>
     <clipPath id="orbCut"><circle id="orbCutCircle" r="39.2"/></clipPath>
+    <linearGradient id="carrySheen" x1="0" y1="0" x2="1" y2="1">
+      <stop id="carrySheenA" offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop id="carrySheenM" offset="0.16" stop-color="#ffffff" stop-opacity="0"/>
+      <stop id="carrySheenB" offset="0.50" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="carryRim" x1="0" y1="0" x2="1" y2="1">
+      <stop id="carryRimA" offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop id="carryRimM" offset="0.45" stop-color="#ffffff" stop-opacity="0"/>
+      <stop id="carryRimB" offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="notchClip"><path id="notchClipPath"/></clipPath>
   </defs>
   <path id="notch"/>
+  <g id="notchGlass" style="display:none">
+    <path id="notchSheen" fill="url(#carrySheen)"/>
+    <path id="notchRim" fill="none" stroke="url(#carryRim)" stroke-width="3" clip-path="url(#notchClip)"/>
+  </g>
   <g id="parts" filter="url(#goo)"><path id="first"/><path id="second"/></g>
   <g id="orbInk" clip-path="url(#orbCut)" style="display:none">
     <g id="orbPlain"><circle id="orbPlainDisc"/></g>
@@ -82,6 +105,53 @@
 <script>
 const invoke = window.__TAURI__.core.invoke;
 const listen = window.__TAURI__.event.listen;
+
+/* ---- theme, opacity and Liquid Glass (8.2, 8.4, 8.5) ------------------------------------- */
+let carryMaterial='standard', carryOpacity={folded:1,unfolded:1};
+const CARRY_TOKENS=['background','border','border_rest','hole','track','ok','warning','critical','text','text_secondary','text_muted','card','card_rule','glass','glass_shine'];
+function hexToRgbaCarry(hex,alpha){
+  let h=String(hex||'#ffffff').replace('#','');
+  if(h.length===3) h=h.split('').map(c=>c+c).join('');
+  const n=parseInt(h,16);
+  if(isNaN(n)) return 'rgba(255,255,255,'+alpha+')';
+  return 'rgba('+((n>>16)&255)+','+((n>>8)&255)+','+(n&255)+','+alpha+')';
+}
+function hexToTripletCarry(hex){
+  let h=String(hex||'#ffffff').replace('#','');
+  const n=parseInt(h,16);
+  if(isNaN(n)) return '255,255,255';
+  return ((n>>16)&255)+','+((n>>8)&255)+','+(n&255);
+}
+function readCarryToken(name,fallback){ return (getComputedStyle(document.documentElement).getPropertyValue('--'+name).trim())||fallback; }
+function applyCarryTokens(tokens){
+  if(!tokens||typeof tokens!=='object') return;
+  const root=document.documentElement.style;
+  for(const name of CARRY_TOKENS){
+    const v=tokens[name];
+    if(typeof v==='string'&&/^#[0-9a-fA-F]{6}$/.test(v)) root.setProperty('--'+name,v);
+  }
+  applyCarryLook();
+}
+function applyCarryLook(){
+  const root=document.documentElement.style;
+  const glass=carryMaterial==='glass';
+  const k=Number.isFinite(carryOpacity.unfolded)?Math.min(1,Math.max(0,carryOpacity.unfolded)):1;
+  const bg=readCarryToken('background','#000000'), bd=readCarryToken('border','#2e2e2e');
+  const g=readCarryToken('glass',bg), sh=readCarryToken('glass_shine','#ffffff');
+  const r=v=>Math.round(v*1000)/1000;
+  root.setProperty('--surf',hexToRgbaCarry(glass?g:bg,glass?r(0.5*k):k));
+  root.setProperty('--edge-live',glass?hexToRgbaCarry(sh,r(0.68*k)):hexToRgbaCarry(bd,k));
+  root.setProperty('--glass-rgb',hexToTripletCarry(g));
+  root.setProperty('--glass-shine-rgb',hexToTripletCarry(sh));
+  document.documentElement.classList.toggle('glass',glass);
+  const kk=glass?k:0;
+  const setS=(id,color,op)=>{ const s=document.getElementById(id); if(s){ s.setAttribute('stop-color',color); s.setAttribute('stop-opacity',String(r(op))); } };
+  setS('carrySheenA',sh,0.38*k); setS('carrySheenM',sh,0.16*k); setS('carrySheenB',sh,0);
+  setS('carryRimA',sh,0.95*kk); setS('carryRimM',sh,0.42*kk); setS('carryRimB',sh,0.10*kk);
+  const gg=document.getElementById('notchGlass');
+  if(gg) gg.style.display=glass?'':'none';
+  if(st&&typeof shown==='number') draw(shown);
+}
 
 /* ---- the border as one line (carry.rs's BorderTrack) ---------------------------------------- */
 let st = null;
@@ -161,7 +231,7 @@ function notchPath(edge, a, b, depth, r, f, ja = 0, jb = 0){
 
 function dims(edge){
   const k = st.size, o = vertical(edge) ? st.shape.upright : st.shape.flat;
-  return { depth: o.depth * k, length: o.length * k, pitch: o.pitch * k, inset: o.inset * k };
+  return { depth: o.depth * k, length: o.length * k, pitch: o.pitch * k, inset: o.inset * k, rs: o.rs || 1 };
 }
 
 /* The notch with its middle at `p`: the corner it is going round, if any, and how long it is there —
@@ -262,6 +332,9 @@ function draw(hand){
     const a = placeAt(p - length / 2 + .001)[1], b = placeAt(p + length / 2 - .001)[1];
     const d = notchPath(first, Math.min(a, b), Math.max(a, b), from.depth * thin, st.shape.radius * st.size, st.shape.fillet * st.size);
     body.setAttribute('d', d);
+    const clipPath=document.getElementById('notchClipPath'), sheenPath=document.getElementById('notchSheen'), rimPath=document.getElementById('notchRim');
+    if(clipPath){ clipPath.setAttribute('d', d); sheenPath.setAttribute('d', d); rimPath.setAttribute('d', d); }
+    document.getElementById('notchGlass').style.display = carryMaterial==='glass' ? '' : 'none';
     parts.style.display = 'none'; body.style.display = '';
     // Room either end for the flares and the dots that hold it, and its depth across
     const h = st.shape.handle, room = st.shape.fillet * st.size + (h ? (h.reach + 2 * h.pitch) * st.size : 0) + 4;
@@ -283,14 +356,21 @@ function draw(hand){
     goo.setAttribute('x', cx - reach); goo.setAttribute('y', cy - reach);
     goo.setAttribute('width', 2 * reach); goo.setAttribute('height', 2 * reach);
     fit(cx - reach, cy - reach, cx + reach, cy + reach);
+    document.getElementById('notchGlass').style.display = 'none';
     body.style.display = 'none'; parts.style.display = '';
   }
   const n = slots.length, k = st.size;
+  // Rings and their text follow --pill-rs (8.1): the shape carries the ring scale for each
+  // orientation and the cells were measured at scale 1, so each cell is scaled by rs around its
+  // centre on every edge and while turning a corner.
+  const rs = (from.rs || 1) + ((to.rs || 1) - (from.rs || 1)) * turned;
+  document.documentElement.style.setProperty('--pill-rs', String(Math.round(rs * 1000) / 1000));
+  const ck = k * rs;
   const sign = st.edge === 'top' || st.edge === 'right' ? 1 : -1;
   const pitch = from.pitch + (to.pitch - from.pitch) * turned, inset = from.inset + (to.inset - from.inset) * turned;
   slots.forEach((s, i) => {
     const [x, y] = ringPoint(wrap(p + sign * (i - (n - 1) / 2) * pitch + back), inset);
-    s.el.style.transform = `translate(${(x - s.w * k / 2).toFixed(2)}px,${(y - s.h * k / 2).toFixed(2)}px) scale(${k})`;
+    s.el.style.transform = `translate(${(x - s.w * ck / 2).toFixed(2)}px,${(y - s.h * ck / 2).toFixed(2)}px) scale(${ck})`;
   });
   drawHandle(p, length);
 }
@@ -378,8 +458,9 @@ function drawHandle(p, length){
   const h = st.shape.handle;
   if(!h){ handleG.style.display = 'none'; orbInk.style.display = 'none'; return; }
   const f = handleFrame({ ...h, releasedAt }, Date.now()), k = st.size, fillet = st.shape.fillet * k;
-  // The orb hangs off the end it hung off when picked up, in that flare's pocket
-  const sign = st.edge === 'top' || st.edge === 'right' ? 1 : -1;
+  // The orb hangs off the end it hung off when picked up, in that flare's pocket; at the far corner
+  // notch.html moves it to the other end and the shape says which end it was on (`near`)
+  const sign = (st.edge === 'top' || st.edge === 'right' ? 1 : -1) * (h.near ? -1 : 1);
   const at = wrap(p + sign * (length / 2 + fillet + (h.fromHover ? h.reach * k * (1 - f.held) : 0)));
   const [cx, cy] = ringPoint(at, fillet), upright = vertical(placeAt(at)[0]);
   const scale = (h.fromHover ? 1 : .4 + .6 * f.slide) * k;
@@ -403,7 +484,9 @@ let shown = 0, target = 0, velocity = 0, lastTick = null, settling = false, tick
    put, since the window is kept wholly in the work area and is longer than the notch. */
 function resting(p){
   const [edge, along] = placeAt(p), span = vertical(edge) ? st.h : st.w;
-  const low = st.reach, high = span - st.reach;
+  // The pill's own half-length, so its end can rest on the screen corner; the transparent overlay
+  // carries no window to keep inside the work area.
+  const half = Math.min(dims(edge).length / 2, span / 2), low = half, high = span - half;
   return positionOn(edge, low <= high ? Math.min(Math.max(along, low), high) : span / 2);
 }
 
@@ -445,13 +528,23 @@ function start(init){
   st = init;
   shown = target = init.place;
   velocity = 0; lastTick = null; settling = false; passing = null; releasedAt = null;
+  // Cells are measured at ring scale 1; draw() scales each cell by the active rs.
+  document.documentElement.style.setProperty('--pill-rs', '1');
+  applyCarryLook();
   buildCells();
+  document.documentElement.style.setProperty('--pill-rs', String(dims(init.edge).rs || 1));
   draw(shown);
   if(!ticking){ ticking = true; requestAnimationFrame(tick); }
   // Said once it is on the screen, not when it is asked for: the notch empties itself on this
   requestAnimationFrame(() => requestAnimationFrame(() => invoke('carry_shown', { seq: init.seq }).catch(() => {})));
 }
 
+invoke('get_palette').then(applyCarryTokens).catch(() => {});
+listen('palette', e => applyCarryTokens(e.payload)).catch(() => {});
+invoke('get_material').then(v => { carryMaterial = v === 'glass' ? 'glass' : 'standard'; applyCarryLook(); }).catch(() => {});
+listen('material', e => { carryMaterial = e.payload === 'glass' ? 'glass' : 'standard'; applyCarryLook(); }).catch(() => {});
+invoke('get_pill_opacity').then(v => { if(v && typeof v === 'object'){ carryOpacity.folded = Number(v.folded); carryOpacity.unfolded = Number(v.unfolded); } applyCarryLook(); }).catch(() => {});
+listen('pill_opacity', e => { if(e.payload && typeof e.payload === 'object'){ carryOpacity.folded = Number(e.payload.folded); carryOpacity.unfolded = Number(e.payload.unfolded); } applyCarryLook(); }).catch(() => {});
 listen('carry_init', e => start(e.payload)).catch(() => {});
 listen('carry_target', e => { if(st && !settling) target = e.payload; }).catch(() => {});
 listen('carry_release', () => { if(st){ releasedAt = Date.now(); letGo(); } }).catch(() => {});

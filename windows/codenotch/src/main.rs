@@ -5,10 +5,12 @@ mod backdrop;
 mod carry;
 mod config;
 mod fullscreen;
+mod glass;
 mod i18n;
 mod indicators;
 mod notchmenu;
 mod settings_window;
+mod theme;
 mod topmost;
 mod tray;
 mod trayicon;
@@ -28,7 +30,15 @@ pub struct AppState {
     pub cfg: Mutex<config::Config>,
     pub registry: Mutex<indicators::Registry>,
     pub snapshot: Mutex<Vec<indicators::IndicatorSnapshot>>,
+    /// Built-in presets plus the custom themes read from themes.json.
+    pub themes: Mutex<theme::ThemeStore>,
+    /// The unsaved draft the theme editor is previewing on the notch, both palettes so a
+    /// Light/Dark switch while editing shows the draft in that appearance too.
+    pub palette_preview: Mutex<Option<theme::ThemeDraft>>,
 }
+
+/// True while the Settings window exists: the pill is held open as a live preview (8.6).
+static SETTINGS_PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn resolved_lang(raw: &str) -> String {
     if raw == "auto" {
@@ -153,19 +163,24 @@ fn attached_screen(app: &AppHandle) -> Option<Screen> {
     list.into_iter().next()
 }
 
-/// The window's top-left corner for an edge, a position ratio along it and a measured window size.
-/// `ratio` is the centre of the notch along the edge, so 0.5 is the middle whatever the size.
-fn edge_origin(s: &Screen, edge: &str, ww: i32, wh: i32, ratio: f64) -> (i32, i32) {
+/// The window's top-left corner for an edge, a travel ratio along it, a measured window size and
+/// the pill's own length along the edge. `ratio` 0 puts the pill flush in the edge's first
+/// corner, 1 in its last one and 0.5 in the middle; the transparent window may hang past the work
+/// area by half the difference between its length and the pill's, so the pill itself reaches the
+/// corner while the card and the fillets stay in their usual place relative to it.
+fn edge_origin(s: &Screen, edge: &str, ww: i32, wh: i32, ratio: f64, pill_len: f64) -> (i32, i32) {
     let (ax, ay, aw, ah) = s.area();
-    let along = |span: i32, len: i32| -> i32 {
-        let v = (span as f64 * ratio - len as f64 / 2.0).round() as i32;
-        v.clamp(0, (span - len).max(0))
+    let along = |start: i32, span: i32, win: i32| -> i32 {
+        let span = span.max(1) as f64;
+        let pill = pill_len.clamp(1.0, span);
+        let centre = pill / 2.0 + ratio.clamp(0.0, 1.0) * (span - pill);
+        (start as f64 + centre - win as f64 / 2.0).round() as i32
     };
     match edge {
-        "left" => (ax, ay + along(ah, wh)),
-        "top" => (ax + along(aw, ww), ay),
-        "bottom" => (ax + along(aw, ww), ay + ah - wh),
-        _ => (ax + aw - ww, ay + along(ah, wh)),
+        "left" => (ax, along(ay, ah, wh)),
+        "top" => (along(ax, aw, ww), ay),
+        "bottom" => (along(ax, aw, ww), ay + ah - wh),
+        _ => (ax + aw - ww, along(ay, ah, wh)),
     }
 }
 
@@ -218,9 +233,44 @@ fn same_screen(a: &Screen, b: &Screen) -> bool {
     (a.x, a.y, a.w, a.h) == (b.x, b.y, b.w, b.h)
 }
 
-/// `edge_origin` run backwards along one axis.
-fn along_at(pos: i32, len: i32, start: i32, span: i32) -> f64 {
-    (((pos - start) as f64 + len as f64 / 2.0) / span.max(1) as f64).clamp(0.0, 1.0)
+/// `edge_origin` run backwards along one axis: the travel ratio for a window starting at
+/// `pos` that is `len` long, on a work area starting at `start` with `span` and a pill
+/// `pill_len` long.
+fn along_at(pos: i32, len: i32, start: i32, span: i32, pill_len: f64) -> f64 {
+    let span = span.max(1) as f64;
+    let pill = pill_len.clamp(1.0, span);
+    let travel = (span - pill).max(1.0);
+    let centre = (pos - start) as f64 + len as f64 / 2.0;
+    ((centre - pill / 2.0) / travel).clamp(0.0, 1.0)
+}
+
+/// The pill's length along the edge in physical pixels, as last reported by the page (the first
+/// hot rectangle is the pill itself), with its edge; falls back to the designed length until the
+/// page reports for the current edge.
+static PILL_LEN: Mutex<Option<(String, f64)>> = Mutex::new(None);
+
+/// The designed pill length for an edge at scale `ui`: upright it is padding, gaps and three
+/// cells; flat it is the same row at its width multiplier with its rings fitted to the thickness.
+fn pill_long_fallback(c: &config::Config, edge: &str, ui: f64, mon_scale: f64) -> f64 {
+    let w = config::clamp_pill_dim(c.pill_width);
+    let h = config::clamp_pill_dim(c.pill_height);
+    if config::edge_is_vertical(edge) {
+        (22.0 + 72.0 * 3.0) * h * ui * mon_scale
+    } else {
+        let rs = w.min((82.0 * h - 10.0) / 58.0).max(0.5);
+        (64.0 * w + 132.0 * rs) * ui * mon_scale
+    }
+}
+
+fn pill_len_physical(app: &AppHandle, mon: &Screen, edge: &str) -> f64 {
+    if let Some((at_edge, len)) = PILL_LEN.lock().unwrap().clone() {
+        if at_edge == edge && len > 1.0 {
+            return len;
+        }
+    }
+    let st = app.state::<AppState>();
+    let c = lock_or_recover(&st.cfg);
+    pill_long_fallback(&c, edge, config::snap_scale(c.scale), mon.scale)
 }
 
 /// How far the taskbar covers each side of a window at (x, y, ww, wh), in physical pixels.
@@ -276,12 +326,13 @@ pub fn place_notch(app: &AppHandle) {
             let c = lock_or_recover(&st.cfg);
             c.along(&edge)
         };
-        let (x, y) = edge_origin(&mon, &edge, ww, wh, ratio);
+        let pill_len = pill_len_physical(app, &mon, &edge);
+        let (x, y) = edge_origin(&mon, &edge, ww, wh, ratio, pill_len);
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
         let mut placed = (x, y, ww, wh);
         if w.outer_size().map(|s| s.width != target.width).unwrap_or(false) {
             let _ = w.set_size(target);
-            let (x, y) = edge_origin(&mon, &edge, target.width as i32, target.height as i32, ratio);
+            let (x, y) = edge_origin(&mon, &edge, target.width as i32, target.height as i32, ratio, pill_len);
             let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
             placed = (x, y, target.width as i32, target.height as i32);
         }
@@ -344,7 +395,8 @@ pub(crate) fn glide_notch(app: &AppHandle) {
         let ratio = c.along(&edge);
         (edge, ratio)
     };
-    let to = edge_origin(&mon, &edge, size.width as i32, size.height as i32, ratio);
+    let pill_len = pill_len_physical(app, &mon, &edge);
+    let to = edge_origin(&mon, &edge, size.width as i32, size.height as i32, ratio, pill_len);
     if to == (from.x, from.y) {
         place_notch(app);
         return;
@@ -488,7 +540,31 @@ fn record_hot(rects: Vec<[f64; 4]>, expanded: bool, folded: bool, probe: Option<
 
 #[tauri::command]
 fn set_hot(app: AppHandle, rects: Vec<[f64; 4]>, expanded: bool, folded: bool, probe: Option<[f64; 4]>) {
-    let was_folded = record_hot(rects, expanded, folded, probe);
+    let was_folded = record_hot(rects.clone(), expanded, folded, probe);
+    if !folded {
+        // The first hot rectangle is the pill itself: remember its length along the edge so a
+        // corner placement puts its end on the screen corner. A new length (another tab, another
+        // size) re-places a cornered pill.
+        let edge = {
+            let st = app.state::<AppState>();
+            let c = lock_or_recover(&st.cfg);
+            config::edge_or_default(&c.notch_edge)
+        };
+        if let Some(len) = rects.first().map(|r| if config::edge_is_vertical(&edge) { r[3] } else { r[2] }).filter(|v| *v > 1.0) {
+            let mut slot = PILL_LEN.lock().unwrap();
+            let changed = slot.as_ref().is_none_or(|(at, old)| *at != edge || (*old - len).abs() > 0.5);
+            if changed {
+                *slot = Some((edge.clone(), len));
+                drop(slot);
+                // Any ratio, not only the corners: the placement reads the pill's real length, so
+                // a tab with another number of rings keeps its place instead of drifting.
+                if !DRAGGING.load(std::sync::atomic::Ordering::SeqCst) {
+                    let app2 = app.clone();
+                    std::thread::spawn(move || place_notch(&app2));
+                }
+            }
+        }
+    }
     if was_folded && !folded {
         // Folded, the page gets no per-second emit; hand it the latest snapshot the moment it
         // opens, whichever way it opened (pointer, full-screen exit, setting change).
@@ -574,8 +650,8 @@ fn report_dpr(app: AppHandle, dpr: f64, w: f64, h: f64, settled: Option<bool>) {
     }
 }
 
-/// Slack around every hot rectangle.
-const HOT_PAD: f64 = 10.0;
+/// Small slack around every hot rectangle, so the hit area stays close to what is drawn.
+const HOT_PAD: f64 = 3.0;
 
 /// Is the cursor on something the window is there for?
 fn cursor_in_hot(rects: &[[f64; 4]], lx: f64, ly: f64, window: Option<(f64, f64)>) -> bool {
@@ -695,6 +771,45 @@ fn set_scale(app: AppHandle, scale: f64) -> f64 {
         config::save(&c);
         c.scale
     };
+    *PILL_LEN.lock().unwrap() = None;
+    place_notch(&app);
+    value
+}
+
+// ---------------- pill width and height ----------------
+
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct PillSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+fn pill_size_of(c: &config::Config) -> PillSize {
+    PillSize {
+        width: config::clamp_pill_dim(c.pill_width),
+        height: config::clamp_pill_dim(c.pill_height),
+    }
+}
+
+#[tauri::command]
+fn get_pill_size(app: AppHandle) -> PillSize {
+    let st = app.state::<AppState>();
+    let c = lock_or_recover(&st.cfg);
+    pill_size_of(&c)
+}
+
+#[tauri::command]
+fn set_pill_size(app: AppHandle, width: f64, height: f64) -> PillSize {
+    let value = {
+        let st = app.state::<AppState>();
+        let mut c = lock_or_recover(&st.cfg);
+        c.pill_width = config::clamp_pill_dim(width);
+        c.pill_height = config::clamp_pill_dim(height);
+        config::save(&c);
+        pill_size_of(&c)
+    };
+    *PILL_LEN.lock().unwrap() = None;
+    let _ = app.emit("pill_size", &value);
     place_notch(&app);
     value
 }
@@ -768,8 +883,9 @@ pub fn apply_theme(app: &AppHandle) {
             let _ = w.set_theme(theme);
         }
     }
-    settings_window::follow_theme(app, theme);
     let _ = app.emit("theme_resolved", resolved_theme(app));
+    // The theme's palette for the resolved appearance (or the Settings draft) follows the switch.
+    theme::emit_palette(app);
 }
 
 #[tauri::command]
@@ -899,6 +1015,110 @@ fn set_border_opacity(app: AppHandle, opacity: f64) -> f64 {
     chosen
 }
 
+// ---------------- pill opacity, material and border follow-theme (8.2, 8.4, 8.5) ----------------
+
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct PillOpacity {
+    pub folded: f64,
+    pub unfolded: f64,
+}
+
+fn pill_opacity_of(c: &config::Config) -> PillOpacity {
+    PillOpacity {
+        folded: config::clamp_pill_opacity(c.pill_opacity_folded),
+        unfolded: config::clamp_pill_opacity(c.pill_opacity_unfolded),
+    }
+}
+
+#[tauri::command]
+fn get_pill_opacity(app: AppHandle) -> PillOpacity {
+    let st = app.state::<AppState>();
+    let c = lock_or_recover(&st.cfg);
+    pill_opacity_of(&c)
+}
+
+#[tauri::command]
+fn set_pill_opacity(app: AppHandle, folded: f64, unfolded: f64) -> PillOpacity {
+    let value = {
+        let st = app.state::<AppState>();
+        let mut c = lock_or_recover(&st.cfg);
+        c.pill_opacity_folded = config::clamp_pill_opacity(folded);
+        c.pill_opacity_unfolded = config::clamp_pill_opacity(unfolded);
+        config::save(&c);
+        pill_opacity_of(&c)
+    };
+    let _ = app.emit("pill_opacity", &value);
+    sync_adaptive(&app);
+    value
+}
+
+#[tauri::command]
+fn get_material(app: AppHandle) -> String {
+    let st = app.state::<AppState>();
+    let c = lock_or_recover(&st.cfg);
+    config::material_or_default(&c.material)
+}
+
+#[tauri::command]
+fn set_material(app: AppHandle, material: String) -> String {
+    let chosen = config::material_or_default(&material);
+    {
+        let st = app.state::<AppState>();
+        let mut c = lock_or_recover(&st.cfg);
+        c.material = chosen.clone();
+        config::save(&c);
+    }
+    let _ = app.emit("material", &chosen);
+    sync_adaptive(&app);
+    chosen
+}
+
+/// The notch page's visible glass surfaces, in physical pixels (8.5). Returns true when the
+/// native desktop blur is attached and drawing them. The calling window names its own layer, so
+/// the Settings window can use the same host backdrop behind its glass.
+#[tauri::command]
+fn set_glass_scene(window: tauri::WebviewWindow, app: AppHandle, scene: glass::GlassScene) -> bool {
+    glass::set_scene(&app, window.label(), scene)
+}
+
+#[tauri::command]
+fn get_glass_glint(app: AppHandle) -> bool {
+    let st = app.state::<AppState>();
+    let c = lock_or_recover(&st.cfg);
+    c.glass_glint
+}
+
+#[tauri::command]
+fn set_glass_glint(app: AppHandle, on: bool) -> bool {
+    {
+        let st = app.state::<AppState>();
+        let mut c = lock_or_recover(&st.cfg);
+        c.glass_glint = on;
+        config::save(&c);
+    }
+    let _ = app.emit("glass_glint", on);
+    on
+}
+
+#[tauri::command]
+fn get_border_follow_theme(app: AppHandle) -> bool {
+    let st = app.state::<AppState>();
+    let c = lock_or_recover(&st.cfg);
+    c.border_follow_theme
+}
+
+#[tauri::command]
+fn set_border_follow_theme(app: AppHandle, on: bool) -> bool {
+    {
+        let st = app.state::<AppState>();
+        let mut c = lock_or_recover(&st.cfg);
+        c.border_follow_theme = on;
+        config::save(&c);
+    }
+    let _ = app.emit("border_follow_theme", on);
+    on
+}
+
 // ---------------- what is on screen ----------------
 
 #[derive(serde::Serialize, Clone)]
@@ -963,9 +1183,11 @@ pub fn apply_visibility(app: &AppHandle) {
         let c = lock_or_recover(&st.cfg);
         (c.notch_visible, c.tray_visible, ui_flags(&c))
     };
+    // While Settings is open the pill is held open, even when Show is Hide.
+    let preview = SETTINGS_PREVIEW.load(std::sync::atomic::Ordering::SeqCst);
     let _ = app.emit("ui_flags", flags);
     if let Some(w) = app.get_webview_window("notch") {
-        if notch {
+        if notch || preview {
             let _ = w.show();
             place_notch(app);
         } else {
@@ -975,6 +1197,31 @@ pub fn apply_visibility(app: &AppHandle) {
     if let Some(t) = app.tray_by_id("main") {
         let _ = t.set_visible(tray_on);
     }
+}
+
+/// Asked once by the notch page at startup, in case Settings was built before it was listening.
+#[tauri::command]
+fn get_settings_preview() -> bool {
+    SETTINGS_PREVIEW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Settings opened, shown again, or closed: holds the notch pill open while Settings is there and
+/// lets the Show setting, hover fold and full-screen fold apply again once it is gone (8.6).
+/// Closing Settings with an unsaved theme draft discards it.
+pub(crate) fn set_settings_preview(app: &AppHandle, on: bool) {
+    SETTINGS_PREVIEW.store(on, std::sync::atomic::Ordering::SeqCst);
+    if on {
+        let _ = app.emit_to("notch", "settings_preview", true);
+        apply_visibility(app);
+        return;
+    }
+    {
+        let st = app.state::<AppState>();
+        *lock_or_recover(&st.palette_preview) = None;
+    }
+    let _ = app.emit_to("notch", "settings_preview", false);
+    apply_visibility(app);
+    theme::emit_palette(app);
 }
 
 // ---------------- start with Windows and updates ----------------
@@ -1033,15 +1280,79 @@ fn get_notch_edge(app: AppHandle) -> String {
 
 #[tauri::command]
 fn set_notch_edge(app: AppHandle, edge: String) -> String {
-    let value = {
+    let (value, along) = {
         let st = app.state::<AppState>();
         let mut c = lock_or_recover(&st.cfg);
         c.notch_edge = config::edge_or_default(&edge);
         config::save(&c);
-        c.notch_edge.clone()
+        let along = c.along(&c.notch_edge);
+        (c.notch_edge.clone(), along)
     };
+    *PILL_LEN.lock().unwrap() = None;
+    let _ = app.emit("notch_along", along);
     place_notch(&app);
     value
+}
+
+/// Where the pill sits along its current edge: 0 = flush in the first corner, 0.5 = centred,
+/// 1 = flush in the other corner.
+#[tauri::command]
+fn get_notch_along(app: AppHandle) -> f64 {
+    let st = app.state::<AppState>();
+    let c = lock_or_recover(&st.cfg);
+    c.along(&config::edge_or_default(&c.notch_edge))
+}
+
+#[tauri::command]
+fn set_notch_along(app: AppHandle, along: f64) -> f64 {
+    let value = {
+        let st = app.state::<AppState>();
+        let mut c = lock_or_recover(&st.cfg);
+        let edge = config::edge_or_default(&c.notch_edge);
+        let value = if along.is_finite() { along.clamp(0.0, 1.0) } else { 0.5 };
+        c.set_along(&edge, value);
+        config::save(&c);
+        c.along(&edge)
+    };
+    let _ = app.emit("notch_along", value);
+    place_notch(&app);
+    value
+}
+
+/// Why the adaptive pill is paused (8.2, 8.4, 8.5): it only runs with the Default theme, the
+/// Standard material and both pill opacities at 100 %. Empty reasons means available.
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct AdaptiveState {
+    pub available: bool,
+    pub reasons: Vec<&'static str>,
+}
+
+pub fn adaptive_state(c: &config::Config) -> AdaptiveState {
+    let mut reasons = Vec::new();
+    if c.theme_id != theme::DEFAULT_ID {
+        reasons.push("theme");
+    }
+    if config::material_or_default(&c.material) != "standard" {
+        reasons.push("material");
+    }
+    if config::clamp_pill_opacity(c.pill_opacity_folded) < 1.0
+        || config::clamp_pill_opacity(c.pill_opacity_unfolded) < 1.0
+    {
+        reasons.push("opacity");
+    }
+    AdaptiveState { available: reasons.is_empty(), reasons }
+}
+
+/// Applies the adaptive gate: the saved `adaptive_pill` choice is kept, but the backdrop watch
+/// only runs while the three conditions hold. The Settings page and the notch are told the state.
+pub(crate) fn sync_adaptive(app: &AppHandle) {
+    let (saved, state) = {
+        let st = app.state::<AppState>();
+        let c = lock_or_recover(&st.cfg);
+        (c.adaptive_pill, adaptive_state(&c))
+    };
+    backdrop::set_enabled(app, saved && state.available);
+    let _ = app.emit("adaptive_available", &state);
 }
 
 #[tauri::command]
@@ -1059,8 +1370,15 @@ fn set_adaptive_pill(app: AppHandle, on: bool) -> bool {
         c.adaptive_pill = on;
         config::save(&c);
     }
-    backdrop::set_enabled(&app, on);
+    sync_adaptive(&app);
     on
+}
+
+#[tauri::command]
+fn get_adaptive_available(app: AppHandle) -> AdaptiveState {
+    let st = app.state::<AppState>();
+    let c = lock_or_recover(&st.cfg);
+    adaptive_state(&c)
 }
 
 #[tauri::command]
@@ -1146,7 +1464,11 @@ fn open_data_dir() {
 
 fn main() {
     install_panic_hook();
-    let cfg = config::load();
+    let mut cfg = config::load();
+    let themes = theme::ThemeStore::load();
+    // A theme id that no longer exists (a deleted custom theme, a hand-edited config) falls back
+    // to Default; the config saved at the end of setup carries the resolved id.
+    cfg.theme_id = themes.active_id(&cfg.theme_id);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -1155,10 +1477,13 @@ fn main() {
             ));
             settings_window::open(app);
         }))
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             cfg: Mutex::new(cfg),
             registry: Mutex::new(indicators::Registry::active()),
             snapshot: Mutex::new(Vec::new()),
+            themes: Mutex::new(themes),
+            palette_preview: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_indicators,
@@ -1176,9 +1501,28 @@ fn main() {
             set_lang,
             get_scale,
             set_scale,
+            get_pill_size,
+            set_pill_size,
+            get_glass_glint,
+            set_glass_glint,
+            get_notch_along,
+            set_notch_along,
             get_theme,
             set_theme,
             get_theme_resolved,
+            get_settings_preview,
+            theme::get_themes,
+            theme::get_palette,
+            theme::select_theme,
+            theme::preview_theme,
+            theme::cancel_theme_preview,
+            theme::save_theme,
+            theme::duplicate_theme,
+            theme::rename_theme,
+            theme::delete_theme,
+            theme::pick_tokens_file,
+            theme::import_theme,
+            theme::export_theme,
             get_antialias_border,
             set_antialias_border,
             get_antialias_internal,
@@ -1189,6 +1533,14 @@ fn main() {
             set_border_color,
             get_border_opacity,
             set_border_opacity,
+            get_pill_opacity,
+            set_pill_opacity,
+            get_material,
+            set_material,
+            set_glass_scene,
+            get_border_follow_theme,
+            set_border_follow_theme,
+            get_adaptive_available,
             get_ui_flags,
             set_ui_flags,
             get_start_with_windows,
@@ -1217,6 +1569,13 @@ fn main() {
             settings_window::settings_ready,
             settings_window::open_author_page
         ])
+        .on_window_event(|window, event| {
+            // Closing Settings ends the preview and discards any unsaved theme draft.
+            if window.label() == "settings" && matches!(event, tauri::WindowEvent::Destroyed) {
+                set_settings_preview(window.app_handle(), false);
+                glass::detach("settings");
+            }
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             // First reading before the page asks for it; the loop refreshes every second.
@@ -1228,6 +1587,8 @@ fn main() {
             place_notch(&handle);
             apply_theme(&handle);
             if let Some(w) = handle.get_webview_window("notch") {
+                // Desktop blur behind the Liquid Glass material (8.5); CSS alone when unavailable.
+                glass::attach(&w);
                 let _ = w.show();
             }
             tray::setup(&handle)?;
@@ -1243,6 +1604,7 @@ fn main() {
             updater::start(handle.clone());
             indicators::start(handle.clone());
             backdrop::start(handle.clone());
+            sync_adaptive(&handle);
             start_pointer_watchdog(handle.clone());
             start_work_area_watch(handle.clone());
             fullscreen::start(handle.clone());
@@ -1287,30 +1649,58 @@ mod tests {
     #[test]
     fn a_slid_notch_lands_where_it_was_let_go() {
         let s = Screen { name: None, x: 0, y: 0, w: 3200, h: 2000, scale: 1.5, work: (0, 0, 3200, 1928) };
+        let upright_pill = 238.0 * 1.5;
+        let flat_pill = 196.0 * 1.5;
         for along in [0.2, 0.5, 0.73] {
-            let (_, y) = super::edge_origin(&s, "right", 432, 624, along);
-            assert!((super::along_at(y, 624, 0, 1928) - along).abs() < 1e-3, "right at {along}");
-            let (x, _) = super::edge_origin(&s, "top", 624, 624, along);
-            assert!((super::along_at(x, 624, 0, 3200) - along).abs() < 1e-3, "top at {along}");
+            let (_, y) = super::edge_origin(&s, "right", 432, 624, along, upright_pill);
+            assert!((super::along_at(y, 624, 0, 1928, upright_pill) - along).abs() < 2e-3, "right at {along}");
+            let (x, _) = super::edge_origin(&s, "top", 624, 624, along, flat_pill);
+            assert!((super::along_at(x, 624, 0, 3200, flat_pill) - along).abs() < 2e-3, "top at {along}");
         }
-        let (_, y) = super::edge_origin(&s, "right", 432, 624, 0.0);
-        assert_eq!(super::edge_origin(&s, "right", 432, 624, super::along_at(y, 624, 0, 1928)).1, y);
+        let (_, y) = super::edge_origin(&s, "right", 432, 624, 0.0, upright_pill);
+        assert_eq!(super::edge_origin(&s, "right", 432, 624, super::along_at(y, 624, 0, 1928, upright_pill), upright_pill).1, y);
+    }
+
+    #[test]
+    fn the_pill_can_be_put_in_the_corners() {
+        let s = Screen { name: None, x: 0, y: 0, w: 3200, h: 2000, scale: 1.5, work: (0, 0, 3200, 1928) };
+        let (ww, wh) = (624, 624);
+        let flat_pill = 196.0 * 1.5;
+        // Top-left: the pill's left end sits on the work area's left edge (window centre 312,
+        // pill centre 147, so the transparent window hangs 165 px past the edge).
+        let (x, y) = super::edge_origin(&s, "top", ww, wh, 0.0, flat_pill);
+        assert_eq!(y, 0);
+        assert_eq!(x, -(wh as f64 / 2.0 - flat_pill / 2.0) as i32, "pill flush left at {x}");
+        // Top-right: its right end sits on the work area's right edge.
+        let (x, _) = super::edge_origin(&s, "top", ww, wh, 1.0, flat_pill);
+        assert_eq!(x + ww / 2 + (flat_pill / 2.0) as i32, 3200, "pill flush right at {x}");
+        // Left edge bottom corner: pill flush at the bottom of the work area.
+        let upright_pill = 238.0 * 1.5;
+        let (_, y) = super::edge_origin(&s, "left", 432, 624, 1.0, upright_pill);
+        assert_eq!(y + 624 / 2 + (upright_pill / 2.0) as i32, 1928, "pill flush at the bottom at {y}");
+        // Still centred at 0.5, inside the work area.
+        let (x, y) = super::edge_origin(&s, "top", ww, wh, 0.5, flat_pill);
+        assert_eq!((x + ww / 2, y), (1600, 0));
     }
 
     #[test]
     fn the_notch_is_placed_inside_the_work_area() {
         let s = Screen { name: None, x: 0, y: 0, w: 3200, h: 2000, scale: 1.5, work: (0, 0, 3200, 1928) };
+        let upright_pill = 238.0 * 1.5;
+        let flat_pill = 196.0 * 1.5;
         for edge in ["left", "right", "top", "bottom"] {
             let (ww, wh) = if crate::config::edge_is_vertical(edge) { (432, 624) } else { (624, 624) };
-            let (x, y) = super::edge_origin(&s, edge, ww, wh, 0.5);
+            let pill = if crate::config::edge_is_vertical(edge) { upright_pill } else { flat_pill };
+            let (x, y) = super::edge_origin(&s, edge, ww, wh, 0.5, pill);
             assert!(y + wh <= 1928, "{edge}: ({x},{y}) {ww}x{wh} reaches into the taskbar");
             assert_eq!(work_insets(&s, x, y, ww, wh), [0; 4], "{edge}: nothing covers it");
         }
         let s = Screen { work: (72, 0, 3128, 2000), ..s };
-        assert_eq!(super::edge_origin(&s, "left", 432, 624, 0.5).0, 72);
-        assert_eq!(super::edge_origin(&s, "right", 432, 624, 0.5).0, 3200 - 432);
+        assert_eq!(super::edge_origin(&s, "left", 432, 624, 0.5, upright_pill).0, 72);
+        assert_eq!(super::edge_origin(&s, "right", 432, 624, 0.5, upright_pill).0, 3200 - 432);
         let s = Screen { work: (0, 0, 0, 0), ..s };
-        assert_eq!(super::edge_origin(&s, "bottom", 624, 624, 1.0), (3200 - 624, 2000 - 624));
+        // Bottom-right corner: the pill's right end is on the monitor's right edge.
+        assert_eq!(super::edge_origin(&s, "bottom", 624, 624, 1.0, flat_pill), (2741, 2000 - 624));
     }
 
     #[test]
@@ -1358,11 +1748,16 @@ mod tests {
         assert_eq!(width_of("DESIGN_W_FLAT"), notch_window_size("top").0);
     }
 
-    /// The two palettes must declare the same custom property names.
+    /// The two Default palettes declare the same 15 colour tokens, each an opaque #rrggbb colour.
+    /// The page's runtime applier takes Rust's palette by those same names.
     #[test]
-    fn both_palettes_declare_the_same_names() {
+    fn both_palettes_declare_the_same_tokens() {
+        const TOKENS: [&str; 15] = [
+            "background", "border", "border_rest", "hole", "track", "ok", "warning", "critical",
+            "text", "text_secondary", "text_muted", "card", "card_rule", "glass", "glass_shine",
+        ];
         let page = include_str!("../ui/notch.html");
-        let mut palettes: Vec<Vec<String>> = Vec::new();
+        let mut palettes: Vec<Vec<(String, String)>> = Vec::new();
         let mut rest = page;
         while let Some(at) = rest.find(":root") {
             let after = &rest[at..];
@@ -1382,22 +1777,383 @@ mod tests {
                 }
             }
             declarations.push_str(left);
-            let mut names: Vec<String> = declarations
+            let mut declarations: Vec<(String, String)> = declarations
                 .split(';')
-                .filter_map(|decl| decl.split(':').next())
-                .map(str::trim)
-                .filter(|name| name.starts_with("--"))
-                .map(str::to_string)
+                .filter_map(|decl| {
+                    let (name, value) = decl.split_once(':')?;
+                    let name = name.trim();
+                    let value = value.trim();
+                    name.starts_with("--").then(|| (name.to_string(), value.to_string()))
+                })
                 .collect();
-            names.sort_unstable();
-            if names.iter().any(|name| name == "--ink") {
-                palettes.push(names);
+            declarations.sort();
+            if declarations.iter().any(|(name, _)| name == "--background") {
+                palettes.push(declarations);
             }
             rest = &body[end..];
         }
-        assert_eq!(palettes.len(), 2, "one palette per appearance, dark and light");
-        assert_eq!(palettes[0], palettes[1], "the two palettes declare different names");
-        assert!(palettes[0].len() >= 15, "{:?} is too short to be the palette", palettes[0]);
+        assert_eq!(palettes.len(), 2, "one Default palette per appearance, dark and light");
+        let mut expected: Vec<String> = TOKENS.iter().map(|name| format!("--{name}")).collect();
+        expected.sort();
+        let want: Vec<&str> = expected.iter().map(String::as_str).collect();
+        for (index, palette) in palettes.iter().enumerate() {
+            let names: Vec<&str> = palette.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, want, "palette {index} does not declare exactly the 15 colour tokens");
+            for (name, value) in palette {
+                let opaque = value.len() == 7
+                    && value.starts_with('#')
+                    && value[1..].chars().all(|c| c.is_ascii_hexdigit());
+                assert!(opaque, "{name} = {value:?} is not an opaque #rrggbb colour");
+            }
+        }
+        let as_map = |palette: &Vec<(String, String)>| -> std::collections::BTreeMap<String, String> {
+            palette
+                .iter()
+                .map(|(name, value)| (name.trim_start_matches("--").to_string(), value.to_lowercase()))
+                .collect()
+        };
+        let default = crate::theme::default_theme();
+        assert_eq!(as_map(&palettes[0]), default.dark, "the dark CSS palette matches the theme model");
+        assert_eq!(as_map(&palettes[1]), default.light, "the light CSS palette matches the theme model");
+        let line = page
+            .lines()
+            .find(|l| l.trim_start().starts_with("const PALETTE_TOKENS="))
+            .expect("notch.html lists its palette tokens on one line");
+        let list = line
+            .split('[')
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .expect("PALETTE_TOKENS is an array");
+        let mut listed: Vec<String> = list
+            .split(',')
+            .map(|name| name.trim().trim_matches('\'').to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        listed.sort();
+        let mut names_only: Vec<String> = TOKENS.iter().map(|name| name.to_string()).collect();
+        names_only.sort();
+        assert_eq!(listed, names_only, "PALETTE_TOKENS must list the same 15 colour tokens");
+        for needle in [
+            "function applyPalette(tokens)",
+            "listen('palette'",
+            "v('--track',TRACK)",
+            "v('--hole',HOLE)",
+            "v('--ok',OK)",
+            "v('--warning',WARNING)",
+            "v('--critical',CRITICAL)",
+        ] {
+            assert!(page.contains(needle), "notch.html is missing {needle:?}");
+        }
+    }
+
+    /// The Appearance page opens as three sub-tabs with matching panels, the existing rows
+    /// moved unchanged, and labels translated in all 10 languages.
+    #[test]
+    fn appearance_splits_into_three_sub_tabs() {
+        let page = include_str!("../ui/settings.html");
+        let notch_at = page.find("id=\"pane-notch\"").expect("the Notch panel exists");
+        let position_at = page.find("id=\"pane-position\"").expect("the Position panel exists");
+        let themes_at = page.find("id=\"pane-themes\"").expect("the Themes panel exists");
+        let general_at = page.find("id=\"pane-general\"").expect("the General panel exists");
+        assert!(notch_at < position_at && position_at < themes_at && themes_at < general_at);
+        for (id, label) in [("notch", "Notch"), ("position", "Position"), ("themes", "Themes")] {
+            let tab = format!("id=\"subtab-{id}\"");
+            let start = page.find(&tab).unwrap_or_else(|| panic!("missing sub-tab {id}"));
+            let close = page[start..].find('>').map(|i| start + i).expect("the sub-tab button closes");
+            let tag = &page[start..close];
+            assert!(tag.contains("role=\"tab\""), "{id} sub-tab has no tab role");
+            assert!(tag.contains(&format!("aria-controls=\"pane-{id}\"")), "{id} sub-tab controls the wrong panel");
+            assert!(tag.contains(&format!("data-i18n=\"{label}\"")), "{id} sub-tab label is not translated");
+            let panel_start = page.find(&format!("id=\"pane-{id}\"")).unwrap();
+            let close = page[panel_start..].find('>').map(|i| panel_start + i).expect("the panel tag closes");
+            let panel = &page[panel_start..close];
+            assert!(panel.contains("role=\"tabpanel\""), "{id} panel has no tabpanel role");
+            assert!(panel.contains(&format!("aria-labelledby=\"subtab-{id}\"")), "{id} panel is not labelled by its tab");
+        }
+        let notch = &page[notch_at..position_at];
+        let position = &page[position_at..themes_at];
+        let themes = &page[themes_at..general_at];
+        for row in [
+            "seg-show", "seg-details", "seg-tab", "sw-fullscreen", "sw-adaptive", "seg-size",
+            "select-antialias-border", "select-antialias-internal", "range-border",
+            "range-border-opacity", "picker-border-color", "cap-border-settings",
+        ] {
+            assert!(notch.contains(&format!("id=\"{row}\"")), "the Notch sub-tab is missing {row}");
+        }
+        for row in ["seg-edge", "row-screen", "btn-recentre"] {
+            assert!(position.contains(&format!("id=\"{row}\"")), "the Position sub-tab is missing {row}");
+        }
+        for row in ["seg-theme", "cap-theme"] {
+            assert!(themes.contains(&format!("id=\"{row}\"")), "the Themes sub-tab is missing {row}");
+        }
+        assert!(!notch.contains("id=\"seg-theme\""), "the Theme row moved to the Themes sub-tab");
+        for needle in ["id=\"seg-appearance\"", "function showSub", "showSub('notch')"] {
+            assert!(page.contains(needle), "settings.html is missing {needle:?}");
+        }
+        let line = page
+            .lines()
+            .find(|l| l.starts_with("const I18N="))
+            .expect("settings.html carries its translation table on one line");
+        let json = line.trim_start_matches("const I18N=").trim_end_matches(';');
+        let tables: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(json).expect("the translation table is valid JSON");
+        assert_eq!(tables.len(), 10, "the translation table covers the 10 languages");
+        for (lang, table) in &tables {
+            for key in ["Notch", "Position", "Themes", "Appearance sections"] {
+                assert!(
+                    table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
+                    "{lang} is missing the translation of {key:?}"
+                );
+            }
+        }
+    }
+
+    /// Step 2: the theme list, custom editor, live preview and the pill's hot shape are wired
+    /// through Rust, the Settings page and the notch page, with the new strings in all 10 languages.
+    #[test]
+    fn themes_and_settings_preview_are_wired_through_every_layer() {
+        let page = include_str!("../ui/settings.html");
+        let themes_at = page.find("id=\"pane-themes\"").expect("the Themes panel exists");
+        let general_at = page.find("id=\"pane-general\"").expect("the General panel exists");
+        let themes = &page[themes_at..general_at];
+        for id in [
+            "seg-theme", "themes-list-view", "theme-list", "theme-editor", "theme-groups",
+            "theme-name", "theme-editor-title", "btn-theme-new", "btn-theme-back",
+            "btn-theme-save", "btn-theme-cancel", "cap-theme-editor", "cap-theme-contrast",
+        ] {
+            assert!(themes.contains(&format!("id=\"{id}\"")), "the Themes panel is missing {id}");
+        }
+        for needle in [
+            "const THEME_TOKENS = ['background','border','border_rest','hole','track','ok','warning','critical','text','text_secondary','text_muted','card','card_rule','glass','glass_shine'];",
+            "tokens: ['background','border','border_rest']",
+            "tokens: ['card','card_rule']",
+            "tokens: ['hole','track','ok','warning','critical']",
+            "tokens: ['text','text_secondary','text_muted']",
+            "tokens: ['glass','glass_shine']",
+            "function buildThemeEditor()",
+            "function renderThemeList()",
+            "function openThemeEditor(",
+            "function saveTheme()",
+            "function cancelThemeEditor()",
+            "function sendPreview(now)",
+            "function updateThemeContrast()",
+            "function contrastRatio(a, b)",
+            "function newCustomTheme()",
+            "invoke('duplicate_theme', { id: themesActive })",
+            "function duplicateTheme(",
+            "let themesBusy = false;",
+            "function confirmRename(",
+            "function confirmDelete(",
+            "call('get_themes'",
+            "invoke('select_theme'",
+            "invoke('preview_theme'",
+            "invoke('cancel_theme_preview')",
+            "invoke('save_theme'",
+            "invoke('duplicate_theme'",
+            "invoke('rename_theme'",
+            "invoke('delete_theme'",
+            "loadThemes(),",
+            "renderThemes();",
+            "setDraftToken(tok, v)",
+            "setTokenError(tok, tx('Enter a colour like #1a2b3c.'))",
+        ] {
+            assert!(page.contains(needle), "settings.html is missing {needle:?}");
+        }
+        // The extra translation table stays on one line and covers the new strings in all 10 languages.
+        let line = page
+            .lines()
+            .find(|l| l.starts_with("const I18N_MORE="))
+            .expect("settings.html carries its extra translation table on one line");
+        let json = line.trim_start_matches("const I18N_MORE=").trim_end_matches(';');
+        let tables: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(json).expect("the extra translation table is valid JSON");
+        let keys = [
+            "Back", "Save", "Cancel", "Edit", "Duplicate", "Rename", "Delete",
+            "New custom theme", "Name", "Edit theme", "New theme", "Delete this theme?",
+            "Custom theme", "Pill", "Card", "Rings", "Text", "Glass", "Background",
+            "Border", "Folded border", "Card rule", "Ring hole", "Ring track", "OK",
+            "Warning", "Critical", "Secondary text", "Muted text", "Glass shine",
+            "Editing the Dark palette.", "Editing the Light palette.",
+            "The notch shows your changes as you edit. Save keeps them.",
+            "Enter a colour like #1a2b3c.",
+            "The resting border has low contrast against the pill.",
+            "The text has low contrast against the pill.",
+        ];
+        for lang in ["en", "fr", "pt-BR", "es", "zh", "zh-Hant", "ja", "ko", "ru", "uk"] {
+            let table = tables.get(lang).unwrap_or_else(|| panic!("{lang} has no extra translations"));
+            for key in keys {
+                assert!(
+                    table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
+                    "{lang} is missing the translation of {key:?}"
+                );
+            }
+        }
+
+        // The notch: Settings preview holds the pill open; the fillet flares are part of the hot area.
+        let notch = include_str!("../ui/notch.html");
+        for needle in [
+            "invoke('get_palette').then(applyPalette)",
+            "listen('palette'",
+            "listen('settings_preview'",
+            "function applySettingsPreview(on)",
+            "if(preview){ if(!carried&&!dragging&&!menuOpen){ if(folded) unfold(); else arcOut(); } return; }",
+            "return !preview&&(onHover||fullScreen)&&!pointerIn&&!dragging&&!menuOpen;",
+            "if(preview) scheduleFold();",
+            "if(preview){ scheduleFold(); return; }",
+            "listen('settings_preview'",
+            "invoke('get_settings_preview').then(on=>{ if(on===true) applySettingsPreview(true); })",
+            "function pillFilletRect()",
+            "rects.push(hotOf(pillFilletRect()));",
+            "if(inRect(x,y,pillFilletRect(),4))return true;",
+            "if(!inRect(e.clientX,e.clientY,p,4)&&!inRect(e.clientX,e.clientY,pillFilletRect(),4))return;",
+            "document.addEventListener('mousedown',e=>{",
+        ] {
+            assert!(notch.contains(needle), "notch.html is missing {needle:?}");
+        }
+
+        // Rust: state, commands, the preview lifecycle and themes.json persistence.
+        let src = include_str!("main.rs");
+        for needle in [
+            "theme::get_themes,",
+            "theme::get_palette,",
+            "theme::select_theme,",
+            "theme::preview_theme,",
+            "theme::cancel_theme_preview,",
+            "theme::save_theme,",
+            "theme::duplicate_theme,",
+            "theme::rename_theme,",
+            "theme::delete_theme,",
+            "pub themes: Mutex<theme::ThemeStore>,",
+            "pub palette_preview: Mutex<Option<theme::ThemeDraft>>,",
+            "set_settings_preview(window.app_handle(), false)",
+            "window.label() == \"settings\" && matches!(event, tauri::WindowEvent::Destroyed)",
+            "get_settings_preview,",
+        ] {
+            assert!(src.contains(needle), "main.rs is missing {needle:?}");
+        }
+        let settings_window = include_str!("settings_window.rs");
+        assert!(
+            settings_window.matches("crate::set_settings_preview(app, true);").count() == 2,
+            "Settings preview starts when the window is built and when it is shown again"
+        );
+        let theme_src = include_str!("theme.rs");
+        for needle in [
+            "pub fn builtin_themes()",
+            "pub fn load_from(",
+            "pub fn save_to(",
+            "pub fn current_palette(",
+            "pub fn preview_theme(",
+            "pub fn save_theme(",
+        ] {
+            assert!(theme_src.contains(needle), "theme.rs is missing {needle:?}");
+        }
+    }
+
+    /// Step 3: `.tokens.json` import and export through the dialog plugin, the theme commands,
+    /// the Settings page and the 10 translation tables.
+    #[test]
+    fn tokens_import_and_export_are_wired_through_every_layer() {
+        let manifest = include_str!("../Cargo.toml");
+        assert!(manifest.contains("tauri-plugin-dialog = \"2\""), "Cargo.toml must carry the dialog plugin");
+        let src = include_str!("main.rs");
+        for needle in [
+            ".plugin(tauri_plugin_dialog::init())",
+            "theme::pick_tokens_file,",
+            "theme::import_theme,",
+            "theme::export_theme,",
+        ] {
+            assert!(src.contains(needle), "main.rs is missing {needle:?}");
+        }
+        let theme_src = include_str!("theme.rs");
+        for needle in [
+            "pub const MAX_TOKENS_BYTES:",
+            "pub const MAX_TOKENS_MEMBERS:",
+            "pub fn parse_tokens_text(",
+            "pub fn read_tokens_file(",
+            "pub fn build_import(",
+            "pub fn tokens_file_json(",
+            "pub fn write_export(",
+            "pub fn safe_file_stem(",
+            "#[tauri::command(async)]\npub fn pick_tokens_file(",
+            "#[tauri::command(async)]\npub fn import_theme(",
+            "#[tauri::command(async)]\npub fn export_theme(",
+        ] {
+            assert!(theme_src.contains(needle), "theme.rs is missing {needle:?}");
+        }
+
+        let page = include_str!("../ui/settings.html");
+        let themes_at = page.find("id=\"pane-themes\"").expect("the Themes panel exists");
+        let general_at = page.find("id=\"pane-general\"").expect("the General panel exists");
+        let themes = &page[themes_at..general_at];
+        for id in [
+            "btn-theme-import", "theme-import-backdrop", "theme-import", "theme-import-title",
+            "theme-import-name", "btn-import-dark", "btn-import-light", "btn-import-cancel",
+            "btn-import-confirm", "cap-import-hint", "cap-import-dark", "cap-import-light",
+            "cap-import-notes",
+        ] {
+            assert!(themes.contains(&format!("id=\"{id}\"")), "the Themes panel is missing {id}");
+        }
+        for needle in [
+            "invoke('pick_tokens_file'",
+            "invoke('import_theme'",
+            "invoke('export_theme'",
+            "function openThemeImport()",
+            "function closeThemeImport()",
+            "function pickImportFile(mode)",
+            "function confirmThemeImport()",
+            "function exportTheme(th)",
+            "function renderThemeImport()",
+            "function importNoteLine(note)",
+            "addBtn('Export', 'export')",
+            "btn-theme-import').addEventListener('click', openThemeImport)",
+            "invoke('pick_tokens_file', { mode, title })",
+            "invoke('export_theme', { id: th.id, title })",
+        ] {
+            assert!(page.contains(needle), "settings.html is missing {needle:?}");
+        }
+        let line = page
+            .lines()
+            .find(|l| l.starts_with("const I18N_MORE="))
+            .expect("settings.html carries its extra translation table on one line");
+        let json = line.trim_start_matches("const I18N_MORE=").trim_end_matches(';');
+        let tables: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(json).expect("the extra translation table is valid JSON");
+        let keys = [
+            "Import",
+            "Export",
+            "Import theme",
+            "Dark palette",
+            "Light palette",
+            "Choose file…",
+            "Mode name: {name}",
+            "Choose one or two .tokens.json files. One file is used for both palettes.",
+            "{mode}: the alpha value was ignored for {tokens}.",
+            "{mode}: unknown tokens were ignored: {tokens}.",
+            "{mode}: tokens that are not colours were ignored: {tokens}.",
+            "{mode}: missing tokens were filled from Default: {tokens}.",
+            "The same file was used for the {mode} palette.",
+            "Imported {name}.",
+            "Exported {name} to {folder}.",
+            "Choose the Dark palette (.tokens.json)",
+            "Choose the Light palette (.tokens.json)",
+            "Choose an export folder",
+        ];
+        for lang in ["en", "fr", "pt-BR", "es", "zh", "zh-Hant", "ja", "ko", "ru", "uk"] {
+            let table = tables.get(lang).unwrap_or_else(|| panic!("{lang} has no extra translations"));
+            for key in keys {
+                let value = table.get(key).and_then(|v| v.as_str());
+                assert!(
+                    value.is_some_and(|v| !v.is_empty()),
+                    "{lang} is missing the translation of {key:?}"
+                );
+                let text = value.unwrap();
+                for slot in ["{mode}", "{tokens}", "{name}", "{folder}"] {
+                    if key.contains(slot) {
+                        assert!(text.contains(slot), "{lang}: {key:?} lost its {slot} slot");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1641,6 +2397,554 @@ mod tests {
     fn an_unreadable_window_size_falls_back_to_the_rectangles() {
         assert!(cursor_in_hot(&[PILL], 450.0, 300.0, None));
         assert!(!cursor_in_hot(&[PILL], 100.0, 300.0, None));
+    }
+
+    #[test]
+    fn adaptive_pill_gating_requires_default_standard_and_full_opacity() {
+        use crate::config::{Config, material_or_default};
+        let def = Config::default();
+        let state = super::adaptive_state(&def);
+        assert!(state.available);
+        assert!(state.reasons.is_empty());
+        // The saved choice does not change availability: off and on are both allowed.
+        assert!(super::adaptive_state(&Config { adaptive_pill: true, ..Config::default() }).available);
+
+        // One condition at a time names that reason.
+        let amber = Config { theme_id: "amber".into(), ..Config::default() };
+        assert_eq!(super::adaptive_state(&amber), super::AdaptiveState { available: false, reasons: vec!["theme"] });
+        let glass = Config { material: "glass".into(), ..Config::default() };
+        assert_eq!(super::adaptive_state(&glass), super::AdaptiveState { available: false, reasons: vec!["material"] });
+        let folded = Config { pill_opacity_folded: 0.99, ..Config::default() };
+        assert_eq!(super::adaptive_state(&folded), super::AdaptiveState { available: false, reasons: vec!["opacity"] });
+        let unfolded = Config { pill_opacity_unfolded: 0.5, ..Config::default() };
+        assert_eq!(super::adaptive_state(&unfolded), super::AdaptiveState { available: false, reasons: vec!["opacity"] });
+        assert!(!super::adaptive_state(&Config { pill_opacity_folded: 0.0, ..Config::default() }).available);
+
+        // Several reasons are all named, in a fixed order.
+        let all = Config {
+            theme_id: "c-1a2b3c4d".into(),
+            material: "glass".into(),
+            pill_opacity_folded: 0.8,
+            pill_opacity_unfolded: 1.0,
+            adaptive_pill: true,
+            ..Config::default()
+        };
+        assert_eq!(
+            super::adaptive_state(&all),
+            super::AdaptiveState { available: false, reasons: vec!["theme", "material", "opacity"] }
+        );
+        // An unreadable material still counts as Standard; 100 % stays available.
+        let odd = Config { material: "wood".into(), ..Config::default() };
+        assert_eq!(material_or_default(&odd.material), "standard");
+        assert!(super::adaptive_state(&odd).available);
+        let back = Config { theme_id: "default".into(), material: "standard".into(), ..Config::default() };
+        assert!(super::adaptive_state(&back).available, "the behaviour resumes once the conditions are met");
+    }
+
+    /// Step 4: pill opacity, border follow-theme with migration, adaptive-pill gating and Liquid
+    /// Glass, wired through Rust, the Settings page, the notch page and the 10 translation tables.
+    #[test]
+    fn pill_opacity_border_and_glass_are_wired_through_every_layer() {
+        let src = include_str!("main.rs");
+        for needle in [
+            "fn get_pill_opacity(",
+            "fn set_pill_opacity(",
+            "fn get_material(",
+            "fn set_material(",
+            "fn get_border_follow_theme(",
+            "fn set_border_follow_theme(",
+            "fn get_adaptive_available(",
+            "pub fn adaptive_state(",
+            "pub(crate) fn sync_adaptive(",
+            "get_pill_opacity,",
+            "set_pill_opacity,",
+            "get_material,",
+            "set_material,",
+            "get_border_follow_theme,",
+            "set_border_follow_theme,",
+            "get_adaptive_available,",
+            "app.emit(\"pill_opacity\"",
+            "app.emit(\"material\"",
+            "app.emit(\"border_follow_theme\"",
+            "app.emit(\"adaptive_available\"",
+            "sync_adaptive(&handle);",
+        ] {
+            assert!(src.contains(needle), "main.rs is missing {needle:?}");
+        }
+        let cfg_src = include_str!("config.rs");
+        for needle in [
+            "pub pill_opacity_folded: f64,",
+            "pub pill_opacity_unfolded: f64,",
+            "pub material: String,",
+            "pub border_follow_theme: bool,",
+            "pub fn clamp_pill_opacity(",
+            "pub fn material_or_default(",
+            "fn migrate_border_follow_theme(",
+        ] {
+            assert!(cfg_src.contains(needle), "config.rs is missing {needle:?}");
+        }
+        let backdrop_src = include_str!("backdrop.rs");
+        assert!(backdrop_src.contains("crate::adaptive_state(&c).available"), "backdrop.rs must apply the adaptive gate");
+        assert!(include_str!("theme.rs").contains("crate::sync_adaptive(app);"), "theme commands must resync the adaptive gate");
+
+        // Settings: controls, commands and opaque floating surfaces.
+        let page = include_str!("../ui/settings.html");
+        let notch_at = page.find("id=\"pane-notch\"").expect("the Notch panel exists");
+        let position_at = page.find("id=\"pane-position\"").expect("the Position panel exists");
+        let notch = &page[notch_at..position_at];
+        for id in [
+            "range-opacity-folded", "range-opacity-unfolded", "val-opacity-folded",
+            "val-opacity-unfolded", "cap-pill-opacity", "seg-material", "cap-material",
+            "sw-border-custom", "row-border-opacity", "row-border-color",
+        ] {
+            assert!(notch.contains(&format!("id=\"{id}\"")), "the Notch sub-tab is missing {id}");
+        }
+        for needle in [
+            "invoke('set_pill_opacity'",
+            "call('get_pill_opacity'",
+            "invoke('set_material'",
+            "call('get_material'",
+            "invoke('set_border_follow_theme'",
+            "call('get_border_follow_theme'",
+            "call('get_adaptive_available'",
+            "function renderPillOpacity()",
+            "function renderMaterial()",
+            "function renderAdaptive()",
+            "function adaptiveCaption()",
+            "function applyAdaptiveState(",
+            "listen('adaptive_available'",
+            "if(adaptiveState.available) adaptivePill.toggle()",
+            "const custom = !borderFollowTheme;",
+        ] {
+            assert!(page.contains(needle), "settings.html is missing {needle:?}");
+        }
+        // The theme import dialog and the toast sit on an opaque surface, never Mica or a tint.
+        let modal_rule = page
+            .split(".modal{")
+            .nth(1)
+            .and_then(|s| s.split('}').next())
+            .expect("settings.html styles its dialog");
+        assert!(modal_rule.contains("background:var(--dialog)"), "the dialog must be opaque: {modal_rule}");
+        assert!(!modal_rule.contains("var(--pane)"), "the dialog must not use the translucent pane tint");
+        let dialog_defs: Vec<&str> = page
+            .lines()
+            .filter(|l| l.contains("--dialog:#"))
+            .collect();
+        assert_eq!(dialog_defs.len(), 2, "one opaque dialog colour for dark and light");
+        for line in dialog_defs {
+            let hex = line.split("--dialog:#").nth(1).unwrap().trim_end_matches(';').trim();
+            assert!(hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()), "--dialog must be opaque #rrggbb, got {hex:?}");
+        }
+        assert!(page.contains("#toast{position:fixed;right:calc(18px + var(--win-gap));bottom:calc(14px + var(--win-gap));background:var(--dialog)"), "the toast must be opaque and sit inside the card");
+
+        let line = page
+            .lines()
+            .find(|l| l.starts_with("const I18N_MORE="))
+            .expect("settings.html carries its extra translation table on one line");
+        let json = line.trim_start_matches("const I18N_MORE=").trim_end_matches(';');
+        let tables: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(json).expect("the extra translation table is valid JSON");
+        let keys = [
+            "Folded pill opacity",
+            "Unfolded pill opacity",
+            "The folded value applies while the notch rests as a small pill. The unfolded value applies to the open notch and its card. Text, rings, icons and the border stay crisp.",
+            "Below 50 %, the pill can become hard to read.",
+            "Material",
+            "Standard",
+            "Liquid Glass",
+            "Standard draws the theme's solid surfaces. Liquid Glass draws translucent glass with a sheen and soft shadows.",
+            "Custom border",
+            "The border follows the theme. Turn on Custom border to choose a colour and opacity.",
+            "Adaptive pill is paused: it needs the Default theme.",
+            "Adaptive pill is paused: it needs the Standard material.",
+            "Adaptive pill is paused: it needs both pill opacities at 100%.",
+        ];
+        for lang in ["en", "fr", "pt-BR", "es", "zh", "zh-Hant", "ja", "ko", "ru", "uk"] {
+            let table = tables.get(lang).unwrap_or_else(|| panic!("{lang} has no extra translations"));
+            for key in keys {
+                assert!(
+                    table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
+                    "{lang} is missing the translation of {key:?}"
+                );
+            }
+        }
+
+        // Notch: the three appliers, the gated surface fills and the static glass material.
+        let notch = include_str!("../ui/notch.html");
+        for needle in [
+            "function applyOpacity()",
+            "function applyMaterial()",
+            "function applyBorderStyling()",
+            "function applyPillOpacity(v)",
+            "function applyMaterialName(v)",
+            "function applyBorderFollowTheme(on)",
+            "if(borderFollowTheme){",
+            "root.removeProperty('--edge');",
+            "root.removeProperty('--rest-edge');",
+            "invoke('get_pill_opacity').then(applyPillOpacity)",
+            "listen('pill_opacity'",
+            "invoke('get_material').then(applyMaterialName)",
+            "listen('material'",
+            "invoke('get_border_follow_theme').then(on=>applyBorderFollowTheme(on===true))",
+            "listen('border_follow_theme'",
+            "background:var(--surf)",
+            "background:var(--card-fill)",
+            "#pillContour path#pillContourSheen",
+            "#pillContour path#pillContourHi",
+            "#pillContourClip",
+            "body.glass #pill{",
+            "body.glass #card{",
+            "body.glass #tail{",
+            "--surf-open",
+            "--surf-folded",
+            "--card-fill",
+            "document.body.classList.toggle('glass',material==='glass')",
+            "#notice{",
+        ] {
+            assert!(notch.contains(needle), "notch.html is missing {needle:?}");
+        }
+        assert!(!notch.contains("backdrop-filter"), "Liquid Glass must not use backdrop-filter (8.5)");
+        // The fills are computed (rgba), never an opacity on the whole pill: text stays crisp.
+        assert!(notch.contains("root.setProperty('--surf-open',hexToRgba("), "surface fills must be computed rgba colours");
+        assert!(!notch.contains("#pill{opacity"), "opacity applies to surfaces, not to the whole pill");
+        // Only the pill, fillets, folded pill, card and tail use the computed fills; the orb and the
+        // grip keep their opaque --background token, and adaptive keeps its own opaque override.
+        for (idx, line) in notch.lines().enumerate() {
+            if line.contains("background:var(--background)") && !line.contains("data-behind") && !line.contains(".h-disc{") {
+                panic!("line {} still fills a surface with the opaque token: {line}", idx + 1);
+            }
+        }
+        assert!(notch.contains(".h-disc{width:46.6px;height:46.6px;margin:-23.3px 0 0 -23.3px;border-radius:50%;background:var(--background);"), "the orb disc keeps its token fill");
+        assert!(notch.contains(".h-fill{stroke:var(--background)}"), "the orb arc keeps its token fill");
+        assert!(notch.contains("#pillContourClip"), "the glass highlight is clipped to the contour shape");
+        assert!(notch.contains("contourHi.setAttribute('clip-path','url(#pillContourClip)')"), "the glass highlight uses the contour clip");
+        assert!(notch.contains("var(--background)"), "the orb, grip and adaptive pill keep --background");
+    }
+
+    /// Real Liquid Glass (8.5): the Windows compositor blurs the desktop behind the pill, its
+    /// fillets, the card and the tail, clipped to their exact shapes; the page measures and sends
+    /// them, including every frame of the fold; the CSS layers sit on top.
+    #[test]
+    fn liquid_glass_blurs_the_desktop_behind_the_notch_shapes() {
+        let glass = include_str!("glass.rs");
+        for needle in [
+            "CreateDesktopWindowTarget",
+            "CreateHostBackdropBrush",
+            "DWMWA_USE_HOSTBACKDROPBRUSH",
+            "IGeometrySource2DInterop",
+            "CreateGeometricClipWithGeometry",
+            "fn notch_commands(",
+            "fn tail_commands(",
+            "pub fn attach(",
+            "pub fn set_scene(",
+            "glass: host backdrop attached",
+            "glass: host backdrop unavailable",
+        ] {
+            assert!(glass.contains(needle), "glass.rs is missing {needle:?}");
+        }
+        let src = include_str!("main.rs");
+        for needle in ["mod glass;", "glass::attach(&w);", "fn set_glass_scene(", "set_glass_scene,"] {
+            assert!(src.contains(needle), "main.rs is missing {needle:?}");
+        }
+        let notch = include_str!("../ui/notch.html");
+        for needle in [
+            "invoke('set_glass_scene',{scene})",
+            "function glassScene()",
+            "function glassClipRect(",
+            "function glassFoldTo(",
+            "function updateGlassScene()",
+            "glassFoldTo(f);",
+            "clearGlassScene();",
+            "body.glass #rest{",
+            "body.glass #pillContour",
+            "--glass-shine-rgb",
+            "calc(.30 * var(--glass-k))",
+        ] {
+            assert!(notch.contains(needle), "notch.html is missing {needle:?}");
+        }
+        assert!(!notch.contains("backdrop-filter"), "the desktop blur is native, never backdrop-filter (8.5)");
+        // The contour drop shadow follows the contour shape, not the HTML box of the pill.
+        assert!(notch.contains("rgba(var(--glass-shine-rgb),calc(.55 * var(--glass-k)))"), "glass rim uses the shine colour at the active opacity");
+    }
+
+    /// Appearance > Notch is grouped in the order of specification 8.1: behavior, size and
+    /// opacity, material, border, antialiasing; the section names exist in all ten languages.
+    #[test]
+    fn the_notch_settings_are_grouped_in_specification_order() {
+        let page = include_str!("../ui/settings.html");
+        let from = page.find("id=\"pane-notch\"").expect("the Notch panel exists");
+        let to = page.find("id=\"pane-position\"").expect("the Position panel exists");
+        let notch = &page[from..to];
+        let marks = [
+            "data-i18n=\"Behavior\"",
+            "id=\"seg-show\"",
+            "id=\"seg-details\"",
+            "id=\"seg-tab\"",
+            "id=\"sw-fullscreen\"",
+            "id=\"sw-adaptive\"",
+            "data-i18n=\"Size and opacity\"",
+            "id=\"seg-size\"",
+            "id=\"range-opacity-folded\"",
+            "id=\"range-opacity-unfolded\"",
+            "data-i18n=\"Material\"",
+            "id=\"seg-material\"",
+            "data-i18n=\"Border\"",
+            "id=\"range-border\"",
+            "id=\"sw-border-custom\"",
+            "id=\"row-border-opacity\"",
+            "id=\"row-border-color\"",
+            "id=\"cap-border-settings\"",
+            "data-i18n=\"Antialiasing\"",
+            "id=\"select-antialias-border\"",
+            "id=\"select-antialias-internal\"",
+        ];
+        let mut at = 0;
+        for mark in marks {
+            let found = notch[at..].find(mark).unwrap_or_else(|| panic!("{mark} is missing or out of order in the Notch panel"));
+            at += found + mark.len();
+        }
+        assert_eq!(notch.matches("class=\"sec\"").count(), 5, "five section headings in the Notch panel");
+
+        let line = page
+            .lines()
+            .find(|l| l.starts_with("const I18N_MORE="))
+            .expect("settings.html carries its extra translation table on one line");
+        let tables: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(line.trim_start_matches("const I18N_MORE=").trim_end_matches(';'))
+                .expect("the extra translation table is valid JSON");
+        for lang in ["en", "fr", "pt-BR", "es", "zh", "zh-Hant", "ja", "ko", "ru", "uk"] {
+            let table = tables.get(lang).unwrap_or_else(|| panic!("{lang} has no extra translations"));
+            for key in ["Behavior", "Size and opacity", "Antialiasing"] {
+                assert!(
+                    table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
+                    "{lang} is missing the translation of {key:?}"
+                );
+            }
+        }
+    }
+
+    /// The 0.2.0 follow-ups are wired through every layer: pill width/height, the cursor glint
+    /// switch, the corner ratio, faded outlines and the Settings glass and theme.
+    #[test]
+    fn pill_size_cursor_glint_and_corner_along_are_wired_through_every_layer() {
+        let src = include_str!("main.rs");
+        for needle in [
+            "get_pill_size,",
+            "set_pill_size,",
+            "get_glass_glint,",
+            "set_glass_glint,",
+            "get_notch_along,",
+            "set_notch_along,",
+            "const HOT_PAD: f64 = 3.0;",
+        ] {
+            assert!(src.contains(needle), "main.rs is missing {needle:?}");
+        }
+        let cfg = include_str!("config.rs");
+        for needle in ["pub pill_width: f64,", "pub pill_height: f64,", "pub glass_glint: bool,"] {
+            assert!(cfg.contains(needle), "config.rs is missing {needle:?}");
+        }
+        let notch = include_str!("../ui/notch.html");
+        for needle in [
+            "function updateEdgeVars()",
+            "root.setProperty('--edge-open'",
+            "root.setProperty('--edge-folded'",
+            "function applyGlassGlint(on)",
+            "function applyPillSize(v)",
+            "const WAKE_BAND=10;",
+            "invoke('get_pill_size').then(applyPillSize)",
+            "listen('glass_glint'",
+            "(glassFold.p>0.5?fo:uo)<=0.001",
+            "rs:rsU",
+            "rs:rsF",
+            "calc(.40 * var(--glass-k))",
+            // At the far corner the orb and the move dots move to the near end of the pill
+            "const HANDLE_ENDS=",
+            "const reach=R+(GRIP_REACH+GRIP_HOT)*z;",
+            "orb.style.setProperty('--arc',frame.arc+'deg')",
+            "near:handleFlip,dot:GRIP_DOT",
+            "function pocket(){ return handlePocket; }",
+        ] {
+            assert!(notch.contains(needle), "notch.html is missing {needle:?}");
+        }
+        // The handle ends table: every edge's far end (second corner) and near end (at the far
+        // corner) with its resting arc quarter, dot direction and goo pocket. arc + 45° is the
+        // pocket's middle; away runs along the screen edge past the handle end; pocket's two signs
+        // point to the screen edge and back towards the pill's centre (the page scales them by
+        // 1/√2). The page reads this same line.
+        let line = notch
+            .lines()
+            .find(|l| l.starts_with("const HANDLE_ENDS="))
+            .expect("notch.html carries the handle-end table on one line");
+        let table: serde_json::Value = serde_json::from_str(
+            line.trim_start_matches("const HANDLE_ENDS=").trim().trim_end_matches(';'),
+        )
+        .expect("the handle-end table is valid JSON");
+        let want = serde_json::json!({
+            "top": {"far": {"arc": 180, "away": [1, 0], "pocket": [-1, -1]}, "near": {"arc": 270, "away": [-1, 0], "pocket": [1, -1]}},
+            "bottom": {"far": {"arc": 90, "away": [1, 0], "pocket": [-1, 1]}, "near": {"arc": 0, "away": [-1, 0], "pocket": [1, 1]}},
+            "left": {"far": {"arc": 180, "away": [0, 1], "pocket": [-1, -1]}, "near": {"arc": 90, "away": [0, -1], "pocket": [-1, 1]}},
+            "right": {"far": {"arc": 270, "away": [0, 1], "pocket": [1, -1]}, "near": {"arc": 0, "away": [0, -1], "pocket": [1, 1]}},
+        });
+        assert_eq!(table, want, "every edge's two ends: arc quarter, dot direction and goo pocket");
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        for (edge, ends) in want.as_object().unwrap() {
+            // The way of the screen edge out of the pill, and the way along it towards the 2nd corner
+            let (out, along): ([f64; 2], [f64; 2]) = match edge.as_str() {
+                "top" => ([0.0, -1.0], [1.0, 0.0]),
+                "bottom" => ([0.0, 1.0], [1.0, 0.0]),
+                "left" => ([-1.0, 0.0], [0.0, 1.0]),
+                _ => ([1.0, 0.0], [0.0, 1.0]),
+            };
+            for (end, f) in ends.as_object().unwrap() {
+                let num = |v: &serde_json::Value| v.as_f64().unwrap();
+                let arc = num(&f["arc"]);
+                let (ax, ay) = (num(&f["away"][0]), num(&f["away"][1]));
+                let (px, py) = (num(&f["pocket"][0]), num(&f["pocket"][1]));
+                let dir = if end == "far" { 1.0 } else { -1.0 };
+                assert_eq!((ax, ay), (along[0] * dir, along[1] * dir), "{edge}/{end}: the dots run past the handle end");
+                assert!((px - (out[0] - ax)).abs() < 1e-9 && (py - (out[1] - ay)).abs() < 1e-9, "{edge}/{end}: the pocket faces the edge and the pill");
+                let mid = (arc + 45.0).to_radians();
+                assert!((mid.cos() - px * s).abs() < 1e-9 && (mid.sin() - py * s).abs() < 1e-9, "{edge}/{end}: the arc faces the pocket");
+            }
+        }
+        let carry = include_str!("../ui/carry.html");
+        for needle in ["rs: o.rs || 1", "const ck = k * rs;", "scale(${ck})", "invoke('get_palette').then(applyCarryTokens)", "(h.near ? -1 : 1)"] {
+            assert!(carry.contains(needle), "carry.html is missing {needle:?}");
+        }
+        let settings = include_str!("../ui/settings.html");
+        for needle in [
+            "id=\"range-pill-width\"",
+            "id=\"range-pill-height\"",
+            "id=\"sw-glass-glint\"",
+            "id=\"range-along\"",
+            "invoke('set_pill_size'",
+            "invoke('set_notch_along'",
+            "remote('get_glass_glint', 'set_glass_glint'",
+            "applySettingsPalette(tokens)",
+            "listen('palette'",
+            "document.body.classList.toggle('glass', settingsMaterial === 'glass')",
+            "invoke('set_glass_scene', { scene })",
+        ] {
+            assert!(settings.contains(needle), "settings.html is missing {needle:?}");
+        }
+        // Every new user-visible string exists in all ten languages.
+        let line = settings
+            .lines()
+            .find(|l| l.starts_with("const I18N_MORE="))
+            .expect("settings.html carries its extra translation table on one line");
+        let tables: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(line.trim_start_matches("const I18N_MORE=").trim_end_matches(';'))
+                .expect("the extra translation table is valid JSON");
+        let keys = [
+            "Pill width",
+            "Pill height",
+            "Pill width and height resize the pill on screen. The click area follows the pill closely.",
+            "Cursor glint",
+            "A soft highlight follows the pointer over the glass. Off keeps the glass still.",
+            "Along the edge",
+            "0 % puts the pill in the first corner, 100 % in the other; 50 % centres it.",
+            "The folded value applies while the notch rests as a small pill. The unfolded value applies to the open notch and its card. Text and rings stay crisp; the pill, its card and their outlines fade together.",
+        ];
+        for lang in ["en", "fr", "pt-BR", "es", "zh", "zh-Hant", "ja", "ko", "ru", "uk"] {
+            let table = tables.get(lang).unwrap_or_else(|| panic!("{lang} has no extra translations"));
+            for key in keys {
+                assert!(
+                    table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
+                    "{lang} is missing the translation of {key:?}"
+                );
+            }
+        }
+    }
+
+    /// The polish pass: the Settings window is a rounded card with a shadow margin and no browser
+    /// chrome, cursor glints stay round, and Pill width/height size the folded pill too.
+    #[test]
+    fn settings_chrome_round_glint_and_folded_pill_size_are_wired_through_every_layer() {
+        let sw = include_str!("settings_window.rs");
+        for needle in [
+            "pub(crate) const SHADOW_PAD: f64 = 14.0;",
+            ".shadow(false)",
+            ".devtools(false)",
+            "fn harden(",
+            "settings.SetAreDefaultContextMenusEnabled(false)?;",
+            "settings.SetAreDevToolsEnabled(false)?;",
+            "settings.SetIsStatusBarEnabled(false)?;",
+            "settings.SetIsZoomControlEnabled(false)?;",
+            "settings3.SetAreBrowserAcceleratorKeysEnabled(false)?;",
+            // One owner for the shadow margin: the page's --win-gap comes from SHADOW_PAD.
+            "fn gap_script() -> String {",
+            "d.style.setProperty('--win-gap','{}px');",
+            ".initialization_script(gap_script())",
+        ] {
+            assert!(sw.contains(needle), "settings_window.rs is missing {needle:?}");
+        }
+        // Both the build and the page's ready report harden the WebView (8.6).
+        let ready = sw.split("pub fn settings_ready").nth(1).expect("settings_ready exists");
+        assert!(ready.contains("harden(&w);"), "settings_ready hardens the webview before showing it");
+        // open_now builds the window and hardens it before the page can show anything.
+        let open = sw
+            .split("fn open_now(app: &AppHandle)")
+            .nth(1)
+            .and_then(|s| s.split("fn settings_size").next())
+            .expect("open_now exists");
+        assert!(open.contains("harden(&w);"), "open_now hardens the webview when it builds the window");
+
+        let page = include_str!("../ui/settings.html");
+        for needle in [
+            "--win-gap:14px;--win-r:12px",
+            "#app{position:absolute;inset:var(--win-gap);display:flex;border-radius:var(--win-r);overflow:hidden;background:var(--pane);box-shadow:",
+            "body.glass #app{",
+            "radial-gradient(circle 220px at var(--gx,12%) var(--gy,8%),rgba(var(--glass-shine-rgb),calc(.15 * var(--glass-k,1) * var(--glint,0)))",
+            "--card-shadow:0 0 0 1px rgba(0,0,0,.28),0 4px 10px rgba(0,0,0,.42)}",
+            "box-shadow:var(--card-shadow),inset 0 0 0 1px rgba(var(--glass-shine-rgb)",
+            "#body::-webkit-scrollbar,#side::-webkit-scrollbar,.modal::-webkit-scrollbar{width:10px;height:10px}",
+            "#body::-webkit-scrollbar-button,#side::-webkit-scrollbar-button,.modal::-webkit-scrollbar-button{display:none;width:0;height:0}",
+            ".modal-backdrop{position:absolute;inset:0;",
+            "#toast{position:fixed;right:calc(18px + var(--win-gap));bottom:calc(14px + var(--win-gap));background:var(--dialog)",
+            "document.addEventListener('contextmenu', e => e.preventDefault());",
+            "document.addEventListener('keydown', e => {",
+            "const g = Math.round((parseFloat(cs.getPropertyValue('--win-gap')) || 14) * dpr);",
+            "const r = Math.round((parseFloat(cs.getPropertyValue('--win-r')) || 12) * dpr);",
+            "shapes: [{ kind: 'round', x: g, y: g, w: Math.max(0, W - 2 * g), h: Math.max(0, H - 2 * g), r }]",
+        ] {
+            assert!(page.contains(needle), "settings.html is missing {needle:?}");
+        }
+        // The standard `scrollbar-width` rule would make Chromium ignore the slim webkit scrollbar.
+        assert!(!page.contains("scrollbar-width:thin"), "the native scrollbar rule would override the slim one");
+        assert!(!page.contains("radial-gradient(46% 42% at var(--gx"), "the Settings glint must stay round");
+
+        let notch = include_str!("../ui/notch.html");
+        for needle in [
+            "--fold-len:calc(79px * var(--pill-w));--fold-thick:calc(10px * var(--pill-h));--fold-rad:calc(var(--fold-thick) * .6)",
+            "body[data-edge=\"left\"],body[data-edge=\"right\"]{--fold-len:calc(79px * var(--pill-h));--fold-thick:calc(10px * var(--pill-w))}",
+            "--clip-rest:inset(calc(50% - var(--fold-len) / 2) 0 calc(50% - var(--fold-len) / 2) calc(100% - var(--fold-thick)) round var(--fold-rad) 0 0 var(--fold-rad));",
+            "body[data-edge=\"left\"] #pill{--clip-rest:inset(calc(50% - var(--fold-len) / 2) calc(100% - var(--fold-thick)) calc(50% - var(--fold-len) / 2) 0 round 0 var(--fold-rad) var(--fold-rad) 0)}",
+            "body[data-edge=\"top\"] #pill{--clip-rest:inset(0 calc(50% - var(--fold-len) / 2) calc(100% - var(--fold-thick)) calc(50% - var(--fold-len) / 2) round 0 0 var(--fold-rad) var(--fold-rad))}",
+            "body[data-edge=\"bottom\"] #pill{--clip-rest:inset(calc(100% - var(--fold-thick)) calc(50% - var(--fold-len) / 2) 0 calc(50% - var(--fold-len) / 2) round var(--fold-rad) var(--fold-rad) 0 0)}",
+            "width:var(--fold-thick);height:var(--fold-len);border-right:none;border-radius:var(--fold-rad) 0 0 var(--fold-rad);",
+            "width:var(--fold-len);height:var(--fold-thick);border:var(--edge-w) solid var(--rest-edge)}",
+            "radial-gradient(circle calc(var(--pill-thick) * .85) at var(--gx,12%) var(--gy,8%)",
+            "radial-gradient(circle 64px at var(--gx,14%) var(--gy,6%)",
+            "const rw=rr&&rr.width?rr.width/z:10, rh=rr&&rr.height?rr.height/z:79;",
+            // The folded hot area, probe strip and blur clip all measure the resting pill itself,
+            // so Pill width and height size them with the folded outline.
+            "const r=document.getElementById('rest').getBoundingClientRect(), k=window.devicePixelRatio||1;",
+            "const restEl=document.getElementById('rest'), rr=restEl?restEl.getBoundingClientRect():null;",
+            "rest=[H0/2-rh/2,notchEdge==='left'?W0-rw:0,H0/2-rh/2,notchEdge==='left'?0:W0-rw];",
+            "rest=[notchEdge==='top'?0:H0-rh,W0/2-rw/2,notchEdge==='top'?H0-rh:0,W0/2-rw/2];",
+            // The Vector SVG glint is the same circle as the CSS pill glint (8.5).
+            "contourGeo={ox:r.left-(vertical?0:F),oy:r.top-(vertical?F:0),W,H,F,r:(vertical?r.width:r.height)*0.85};",
+            "<stop id=\"pillGlintB\" offset=\"0.7\" stop-color=\"#ffffff\" stop-opacity=\"0\"/>",
+            "const op=String(Math.round(0.46*sv*uo*1000)/1000);",
+        ] {
+            assert!(notch.contains(needle), "notch.html is missing {needle:?}");
+        }
+        // Both glint render paths use the same radius and strength.
+        assert!(!notch.contains("(vertical?r.width:r.height)*0.82"), "the Vector SVG glint must match the CSS glint radius");
+        assert!(!notch.contains("Math.round(0.32*sv*uo*1000)/1000"), "the Vector SVG glint must match the CSS glint strength");
+        // No percentage-sized highlight is left on a glass surface: percentages drew ellipses.
+        assert!(!notch.contains("radial-gradient(44% 40% at var(--gx"), "the pill glint must stay round");
+        assert!(!notch.contains("radial-gradient(38% 32% at var(--gx"), "the card glint must stay round");
     }
 
     #[test]

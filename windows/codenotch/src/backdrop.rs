@@ -38,15 +38,22 @@ pub fn set_probe(probe: Option<[f64; 4]>) {
     }
 }
 
-/// Switching it off hands the pill back to Theme at once, rather than leaving the last answer standing
+/// Switching it off hands the pill back to Theme at once, rather than leaving the last answer standing.
+/// Idempotent, so the adaptive gate can call it on every settings change without waking the thread.
 pub fn set_enabled(app: &AppHandle, on: bool) {
-    {
+    let changed = {
         let mut w = WATCH.lock().unwrap();
+        let changed = w.enabled != on;
         w.enabled = on;
-        w.changed += 1;
+        if changed {
+            w.changed += 1;
+        }
+        changed
+    };
+    if changed {
+        WAKE.notify_one();
     }
-    WAKE.notify_one();
-    if !on {
+    if changed && !on {
         let _ = app.emit_to("notch", "pill_backdrop", "off");
     }
 }
@@ -132,7 +139,14 @@ fn step(enabled: bool, probe: Option<[f64; 4]>, due: Instant, now: Instant) -> S
 }
 
 pub fn start(app: AppHandle) {
-    WATCH.lock().unwrap().enabled = app.state::<AppState>().cfg.lock().unwrap().adaptive_pill;
+    // Gated like every other change (8.2): only the Default theme, Standard material and both
+    // opacities at 100 % leave the adaptive pill available.
+    {
+        let st = app.state::<AppState>();
+        let c = crate::lock_or_recover(&st.cfg);
+        let effective = c.adaptive_pill && crate::adaptive_state(&c).available;
+        WATCH.lock().unwrap().enabled = effective;
+    }
     std::thread::spawn(move || {
         let mut backdrop = Backdrop::Light;
         // While the page shows Theme's pill (before the first answer, and after switching off), the
@@ -171,6 +185,13 @@ pub fn start(app: AppHandle) {
             }
             let now = next(backdrop, y);
             if now != backdrop || !told {
+                // Hold the watch lock across the emit: set_enabled(false) takes the same lock
+                // before emitting "off", so a late answer from this read can never land after
+                // the gate switched the adaptive pill off or moved the probe.
+                let w = WATCH.lock().unwrap();
+                if !w.enabled || w.changed != seen {
+                    continue;
+                }
                 backdrop = now;
                 told = true;
                 themed = false;

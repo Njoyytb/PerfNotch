@@ -17,12 +17,20 @@ dirs = "5"
 ureq = "3"
 semver = "1"
 sha2 = "0.10"
+windows-core = "0.58"
+# The Settings WebView's own settings (context menu, devtools, accelerator keys) through
+# webview2-com 0.38, which tauri 2.11 links against and which speaks windows-core 0.61.
+webview2-com = "0.38"
+windows-core-061 = { package = "windows-core", version = "0.61" }
 windows = { version = "0.58", features = [
+  "implement",
   "Win32_Foundation",
   "Win32_UI_Accessibility",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_Graphics_Dwm",
+  "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Dxgi",
   "Win32_System_Threading",
@@ -38,10 +46,20 @@ windows = { version = "0.58", features = [
   "Win32_System_Power",
   "Win32_System_LibraryLoader",
   "Win32_System_WinRT",
+  "Win32_System_WinRT_Composition",
+  "Win32_System_WinRT_Graphics_Direct2D",
+  "System",
+  "Graphics",
+  "UI",
+  "UI_Composition",
+  "UI_Composition_Desktop",
+  "UI_ViewManagement",
   "Foundation",
+  "Foundation_Numerics",
   "Foundation_Collections",
   "Devices_Bluetooth",
   "Devices_Bluetooth_GenericAttributeProfile",
   "Devices_Enumeration",
   "Storage_Streams",
 ] }
+tauri-plugin-dialog = "2"

@@ -211,9 +211,6 @@ pub struct Init {
     edge: &'static str,
     shape: serde_json::Value,
     size: f64,
-    /// How near an end of an edge the notch's middle can be put down: its window is kept wholly in
-    /// the work area, and that window is longer than the notch.
-    reach: f64,
 }
 
 static CURRENT: Mutex<Option<Init>> = Mutex::new(None);
@@ -234,10 +231,11 @@ fn local(s: &crate::Screen, x: f64, y: f64) -> (f64, f64) {
     ((x - ax as f64) / s.scale, (y - ay as f64) / s.scale)
 }
 
-fn reach_on(s: &crate::Screen, size: f64) -> f64 {
-    let (_, _, aw, ah) = s.area();
-    let half = crate::NOTCH_LONG * size / 2.0;
-    half.min(aw.min(ah) as f64 / s.scale / 2.0)
+/// The pill's length along `edge` in logical pixels, from the shape the notch page measured.
+fn pill_len(shape: &serde_json::Value, edge: Edge, size: f64) -> f64 {
+    let key = if edge.is_vertical() { "upright" } else { "flat" };
+    let designed = shape.get(key).and_then(|o| o.get("length")).and_then(|v| v.as_f64()).filter(|v| *v > 0.0);
+    designed.unwrap_or(if edge.is_vertical() { 238.0 } else { 196.0 }) * size
 }
 
 /// How far into another screen the pointer has to go, in that screen's logical pixels, before the
@@ -310,9 +308,8 @@ fn run(app: &AppHandle, shape: serde_json::Value) {
         h: track.height,
         place: middle,
         edge: from.as_str(),
-        shape,
+        shape: shape.clone(),
         size,
-        reach: reach_on(&mon, size),
     });
     show(app, &mon);
     // Emptied only once the drawing is up under it, so there is no frame with neither
@@ -338,7 +335,7 @@ fn run(app: &AppHandle, shape: serde_json::Value) {
                 grip = 0.0;
                 last = place(px, py, &track, read);
                 if let Some(init) = CURRENT.lock().unwrap().as_mut() {
-                    (init.w, init.h, init.place, init.reach) = (track.width, track.height, last, reach_on(&mon, size));
+                    (init.w, init.h, init.place) = (track.width, track.height, last);
                 }
                 relocate(app, &mon);
                 continue;
@@ -373,20 +370,23 @@ fn run(app: &AppHandle, shape: serde_json::Value) {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    land(app, &start, &mon, &track, from, rest, seq);
+    land(app, &start, &mon, &track, from, rest, seq, &shape, size);
 }
 
 /// The notch window put down where the drawing came to rest, shown again, and only then the drawing
 /// taken away.
-fn land(app: &AppHandle, start: &crate::Screen, mon: &crate::Screen, track: &BorderTrack, from: Edge, rest: f64, seq: u32) {
+fn land(app: &AppHandle, start: &crate::Screen, mon: &crate::Screen, track: &BorderTrack, from: Edge, rest: f64, seq: u32, shape: &serde_json::Value, size: f64) {
     let (edge, along) = track.place_at(rest);
     // Through `along_at`, which `edge_origin` is tested to read back exactly
     let (ax, ay, aw, ah) = mon.area();
-    let from_start = (along * mon.scale).round() as i32;
-    let ratio = if edge.is_vertical() {
-        crate::along_at(ay + from_start, 0, ay, ah)
+    let vertical = edge.is_vertical();
+    let win_len = (crate::NOTCH_LONG * size * mon.scale).round() as i32;
+    let centre = if vertical { ay + (along * mon.scale).round() as i32 } else { ax + (along * mon.scale).round() as i32 };
+    let pill_px = pill_len(shape, edge, size) * mon.scale;
+    let ratio = if vertical {
+        crate::along_at(centre - win_len / 2, win_len, ay, ah, pill_px)
     } else {
-        crate::along_at(ax + from_start, 0, ax, aw)
+        crate::along_at(centre - win_len / 2, win_len, ax, aw, pill_px)
     };
     let mut crossed = !crate::same_screen(mon, start);
     // As the move handle's carry does: a screen Windows will not name cannot be remembered, and saving
@@ -405,6 +405,7 @@ fn land(app: &AppHandle, start: &crate::Screen, mon: &crate::Screen, track: &Bor
         }
         crate::config::save(&c);
     }
+    let _ = app.emit("notch_along", ratio);
     crate::applog(&format!("notch carried: {} -> {} at {ratio:.3} on {:?}", from.as_str(), edge.as_str(), mon.name));
     let resized = edge.is_vertical() != from.is_vertical() || (crossed && (mon.scale - start.scale).abs() >= 0.01);
     if resized {
