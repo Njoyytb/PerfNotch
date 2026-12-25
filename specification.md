@@ -3,8 +3,8 @@
 > Note: sections 1 to 7 are the original v1 brief, kept for history. The shipped
 > app has several tabs (CPU, RAM, GPU, network, temperature, storage, battery)
 > and an installer. Where this brief and the READMEs differ, the READMEs
-> describe the application as it is. Section 8 is the plan for version 0.2.0
-> (appearance update); it is not implemented yet.
+> describe the application as it is. Section 8 describes version 0.2.0
+> (appearance update), now implemented.
 
 Desktop application for Windows, inspired by
 [Codenotch](https://github.com/vinzdg/codenotch): a small black pill docked to
@@ -205,53 +205,60 @@ go: remove pieces and build at each step.
 
 ---
 
-## 8. Version 0.2.0 — appearance update (plan)
+## 8. Version 0.2.0 — appearance update
 
-Status: **planned, no code written yet.** The release number is 0.2.0 because
+Status: **implemented.** The release number is 0.2.0 because
 the visible behaviour changes a lot but the measurements and the data model do
 not. The update is mostly cosmetic: colour themes, pill opacity, a glass
-material and parameterised animations. It also adds sub-tabs to the Appearance
-page and keeps the pill open while Settings is open.
+material and parameterised animations. It also splits the settings into separate
+sidebar tabs and keeps the pill open while Settings is open.
 
 Out of scope for 0.2.0:
 
 - **The app icon.** The user provides the new icon files; the plan only lists
-  the files and sizes they replace (section 8.11).
+  the files and sizes they replace (section 8.11). The supplied icons are now
+  in place.
 - **Changes to the measurements, the indicator contract, the registry, the
   installer, autostart or the updater.**
 
 All user-visible strings go through the existing translation table in
 `ui/settings.html` and must exist in all 10 languages.
 
-### 8.1 Appearance sub-tabs
+### 8.1 Settings tabs
 
-The Appearance page is split into three sub-tabs. They sit at the top of the
-Appearance pane, under the page title, as a segmented control built from the
-existing `.seg` style. The sidebar keeps its two main tabs (Appearance,
-General).
+The settings sidebar has seven separate tabs. The six pill tabs come first —
+**Notch** (default), **Material**, **Animations**, **Border**, **Position**,
+**Themes** — and **General** comes last. There is no sub-tab bar: each tab is
+one page in the sidebar, and the page title is the selected tab's label.
 
-| Sub-tab | Content |
+| Tab | Content |
 |---|---|
-| **Notch** (default) | Grouped in this order under section headings: **Behavior** (Show, Detail card, Default tab, Fold for full-screen apps, Adaptive pill), **Size and opacity** (Size, Pill width, Pill height, Folded/Unfolded pill opacity), **Material** (Standard, Liquid Glass, Cursor glint), **Animations** (8.7), **Border** (thickness, custom, opacity, colour), **Antialiasing** (borders, content) |
-| **Position** | Edge, Along the edge, Screen, Recentre, drag hint (moved from the current Appearance page) |
+| **Notch** (default) | In this order: **Behavior** (Show, Detail card, Default tab, Fold for full-screen apps, Adaptive pill) and **Size and opacity** (Size, Pill width, Pill height, Folded/Unfolded pill opacity) |
+| **Material** | Material (Standard, Frosted Glass), Cursor glint |
+| **Animations** | Global animation controls and the five per-event overrides (8.7) |
+| **Border** | In this order: **Border** (thickness, custom, opacity, colour) and **Antialiasing** (borders, content) |
+| **Position** | Edge, Along the edge, Screen, Recentre, drag hint |
 | **Themes** | Light/Dark/System mode, theme list (presets and custom themes), actions (New, Edit, Duplicate, Import, Export, Delete), custom theme editor |
+| **General** | App icon, Language, Start with Windows, Automatic updates, About, Data folder, author link |
 
 Rules:
 
-- The sub-tab bar is only shown while Appearance is the active main tab. It is
-  hidden on General.
-- The sub-tab bar follows the existing tab pattern: `role="tablist"` with
-  `role="tab"` buttons, `aria-selected`, `tabindex`, and Left/Right arrow keys.
-  Each sub-tab is a `role="tabpanel"`.
-- Selecting a main tab, a sub-tab or returning to Appearance scrolls the pane
-  back to the top.
-- Settings opens on **Notch** each time. No new config field is stored for the
-  selected sub-tab.
-- The existing Appearance rows are moved, not rewritten: their ids, commands
-  and translations stay the same. Only the `Light/Dark/System` row moves to
-  Themes.
-- The sub-tab row must fit at the smallest Settings width (560 px logical) and
-  in German, Russian and Portuguese.
+- The sidebar is one vertical `role="tablist"`: each button is a `role="tab"`
+  with `aria-controls="pane-<id>"`, `aria-selected` and `tabindex`, and each
+  page is a `role="tabpanel"` labelled by its tab. Up/Down and Home/End arrow
+  keys move between tabs; clicking selects one.
+- Switching tabs scrolls the pane back to the top.
+- Settings opens on **Notch** each time, except that **General** is remembered
+  when it was the last main tab, as before; the old `appearance` value falls
+  back to **Notch**. The existing `localStorage` key is reused; no new config
+  field is stored for the selected tab.
+- The existing rows are moved, not rewritten: their ids, commands and
+  translations stay the same. Only the `Light/Dark/System` row moves to
+  Themes, and the Material rows live in the Material tab.
+- The sidebar must fit the smallest Settings window (560 px logical wide,
+  400 px high) and every supported language (including Russian and Portuguese):
+  labels stay readable, and the sidebar scrolls if a translation needs more
+  height.
 
 **Pill width and height.** Two sliders in **Size and opacity**, 60–140 % in
 steps of 5, default 100 % (`pill_width`, `pill_height`, 8.8). Width multiplies
@@ -273,24 +280,44 @@ is 0.6 × the thickness. `--fold-len`, `--fold-thick` and `--fold-rad` feed the
 `--clip-rest` clip and the `#rest` outline on all four edges, and the glass
 scene measures `#rest` (size and computed radius) while folded.
 
-**Cursor glint.** Liquid Glass has a soft highlight that follows the pointer
+**Cursor glint.** Frosted Glass has a soft highlight that follows the pointer
 over the glass (8.5). **Cursor glint** (Material section, default on) turns it
 on or off (`glass_glint`): off adds `body.no-glint` to the notch and stops the
 pointer glint on the glass, on the notch and on the Settings window.
 
-**Along the edge and corners.** The **Position** sub-tab gets an **Along the
+**Along the edge and corners.** The **Position** tab gets an **Along the
 edge** slider (0–100 %, default 50 %). It sets a travel ratio `ratio` in
 0.0–1.0: 0 rests the pill against the first corner of its edge, 1 against the
 second, 0.5 centres it. The free run is the edge minus the pill length, so at
 either end the pill reaches the screen corner exactly; the transparent window
 may extend past the work area on the corner side while the pill itself stays
-inside it. `edge_origin` and `along_at` take the pill length (`PILL_LEN`,
-updated by `set_hot`, with a fallback from scale and edge) and stay inverse to
-each other. A carry landing computes the same ratio (`carry.rs`) and emits
+inside it. When drawing a fillet would make it reach or cross the monitor boundary
+(38.7 px × scale, matching `--fillet`, from each end of the pill body), that
+end's fillet is left out instead of drawn, so nothing shows on a monitor next
+to it, and the pill body stays flush against the edge. `fillet_cuts` derives
+the two flags (start = left on flat edges or top on upright ones, end = right
+or bottom) from the placed window and body length; `place_notch` sends them as
+`notch_fillet_cut` (and `get_notch_fillets` answers for the first frame). The
+page adds `cut-fillet-start`/`cut-fillet-end` on the body, hides the matching
+`#pill::before`/`::after`, runs the contour and glass blur outline straight to
+the edge at that end, and reports no fillet hot strip there. On every side of its monitor where
+the transparent window hangs past it onto another monitor, the window is clipped to the monitor
+edge with 1.5 physical px of margin: `monitor_clip` computes the four CSS insets (top, right,
+bottom, left) from the placed window and the monitor list, `place_notch` and each glide frame
+send them as `notch_monitor_clip`, and `get_notch_monitor_clip` answers for the first frame.
+That stops a cut fillet end, a border or a shadow drawn on the overhang from leaving a 1-2 px
+sliver on the next screen, including while the pill glides. A side with no monitor next to it,
+or a side the window does not hang past (its resting side at the work-area edge, or a taskbar
+margin), gets no clip: the window itself ends there, inside its monitor. A taskbar margin wide
+enough for the fillet keeps it on its own monitor. `edge_origin` and
+`along_at` take the pill length (`PILL_LEN`, updated by `set_hot`, with a
+fallback from scale and edge) and stay inverse to each other. A carry landing computes the same ratio (`carry.rs`) and emits
 `notch_along`; any change of the pill's reported length (size, scale, edge, another tab) while
 not dragging re-places the pill through `place_notch`, which reads the real length, so the ratio
-holds at any position. Commands `get_notch_along` / `set_notch_along`, event
-`notch_along`.
+holds at any position. The work-area watch also compares the attached monitors' rectangles and
+scales (`monitor_layout_key`), so a monitor added, removed, moved or rescaled re-places the pill
+and refreshes its fillet cuts and monitor clip. Commands `get_notch_along` / `set_notch_along`,
+event `notch_along`.
 
 **Handles at the far corner.** The settings orb and the move dots normally hang
 off the pill's far end (right on the top and bottom edges, bottom on the left
@@ -329,12 +356,11 @@ and in `.tokens.json` files.
 | `text_muted` | Ring labels and card detail keys (was `--ink-dim`) | `#808080` | `#6b6b6b` |
 | `card` | Fill of the detail card and its tail | `#0a0a0a` | `#ffffff` |
 | `card_rule` | Separator lines inside the card | `#1e1e1e` | `#e8e8ec` |
-| `glass` | Base tint of the Liquid Glass material (8.5) | `#1c1c22` | `#ffffff` |
-| `glass_shine` | Highlight colour of the Liquid Glass material (8.5) | `#ffffff` | `#ffffff` |
+| `glass` | Base tint of the Frosted Glass material (8.5) | `#1c1c22` | `#ffffff` |
+| `glass_shine` | Highlight colour of the Frosted Glass material (8.5) | `#ffffff` | `#ffffff` |
 
-Token names, roles and the Default theme's values are fixed by this plan. The
-`glass`/`glass_shine` defaults and the five preset palettes are starting values
-only: they will be tuned on screen during implementation, keeping the same 15
+Token names, roles and the Default theme's values are fixed. The
+`glass`/`glass_shine` defaults and the five preset palettes keep the same 15
 names.
 
 Rules:
@@ -387,10 +413,9 @@ A **theme** is: a stable id, a display name, a built-in flag, a dark palette
 and a light palette (15 tokens each).
 
 - Built-in themes are compiled into the application and are read-only:
-  **Default** plus five colour presets to design during implementation (working
-  names: Amber, Ocean, Forest, Lavender, OLED). Each preset comes with a dark
-  and a light palette that keep text readable and ring colours distinct from
-  the pill.
+  **Default** plus five colour presets: **Amber**, **Ocean**, **Forest**,
+  **Lavender** and **OLED**. Each preset comes with a dark and a light palette
+  that keep text readable and ring colours distinct from the pill.
 - Custom themes (created in Settings or imported) are stored in
   `%APPDATA%\PerfNotch\themes.json`: a versioned JSON list of themes with the
   same fields. This file is separate from `config.json` so an import never
@@ -404,7 +429,7 @@ and a light palette (15 tokens each).
 - Built-in presets can be tried immediately; to change one, **Duplicate**
   creates an editable copy first.
 
-**Themes sub-tab layout**
+**Themes tab layout**
 
 - Top group: **Theme** (System / Light / Dark), unchanged behaviour.
 - Theme list: cards or rows with a small preview swatch (pill fill, border,
@@ -433,7 +458,7 @@ and a light palette (15 tokens each).
 
 ### 8.4 Pill opacity
 
-Two settings, in the Notch sub-tab:
+Two settings, in the Notch tab:
 
 - **Folded pill opacity**: 0–100 %, default 100 %.
 - **Unfolded pill opacity**: 0–100 %, default 100 %.
@@ -459,12 +484,12 @@ also displayed in the same row style as the existing border opacity slider.
 - If Settings is in preview mode (8.6), the unfolded value is what the user
   sees; the folded value is visible when hovering or when preview ends.
 
-### 8.5 Liquid Glass
+### 8.5 Frosted Glass
 
-The Notch sub-tab gets a **Material** choice: **Standard** (default, current
-look) and **Liquid Glass**.
+The **Material** tab holds the material choice: **Standard** (default, current
+look) and **Frosted Glass**.
 
-Liquid Glass is the pill, its two fillets, the detail card and its tail seen as
+Frosted Glass is the pill, its two fillets, the detail card and its tail seen as
 glass over the desktop. It has two layers.
 
 **Desktop blur (Windows 11, native).** CSS cannot blur what is behind a
@@ -484,7 +509,7 @@ is ignored, the CSS layer stands alone and the reason is logged.
 
 **Glass layers (CSS, over the blur and alone without it).** The native layer
 supplies the blur only; the colour of the glass and the light on its edges are
-drawn here. Apple's Liquid Glass is not a flat frosted tint: its body stays
+drawn here. Apple's glass material is not a flat frosted tint: its body stays
 clear enough to show the blurred colours, and its edges carry a specular band
 that is bright where the edge faces the light and dim on the far side, a dark
 inner bend where the glass curves away from the light, and a highlight that
@@ -531,14 +556,14 @@ the bevel and the dark bend stand in for that refraction.
   composition layer above.
 - No idle work: the scene is only sent when the shapes actually change, not on
   each reading; during the fold it is sent for the frames of that motion only.
-- Default `glass` values are chosen so the text tokens keep enough contrast;
-  presets will be tuned for glass as well as for Standard.
-- Adaptive pill is suspended with Liquid Glass (see 8.2).
+- The `glass` values of the presets are chosen so the text tokens keep enough
+  contrast in glass as well as in Standard.
+- Adaptive pill is suspended with Frosted Glass (see 8.2).
 - **Cursor glint toggle**: the pointer glint is on by default and can be
-  turned off with **Cursor glint** in the Material section (8.1, `glass_glint`
+  turned off with **Cursor glint** in the Material tab (8.1, `glass_glint`
   in 8.8). Off keeps the static sheen and rim, removes the pointer highlight
   on the notch glass and the Settings glass, and leaves the glass still.
-- **Liquid Glass everywhere**: when the material is Liquid Glass it also
+- **Frosted Glass everywhere**: when the material is Frosted Glass it also
   applies to the Settings window and to the carried notch. The Settings
   window stays transparent (`html.glass` / `body.glass`), attaches the same
   native host backdrop blur (`glass::attach`) and sends one rounded-rectangle
@@ -609,7 +634,7 @@ edges, not a framed rectangle:
   creation writes it on the page's root as `--win-gap`, so the card inset, the
   glass scene and the toast use the number the window size is built from (the
   CSS 14 px value is the fallback). One `--card-shadow` holds the drop shadow
-  for both materials; Liquid Glass adds its rim layers on top of it. The
+  for both materials; Frosted Glass adds its rim layers on top of it. The
   window is not maximizable (`.maximizable(false)`): maximized, that margin
   would show as a floating card with empty bands on every screen edge.
   Resizing still works, and the card and the glass scene follow the size;
@@ -617,12 +642,12 @@ edges, not a framed rectangle:
   double-clicking it cannot maximize the window either.
 - The card's rim is soft: a 1 px inner ring at 36 % (`glass_shine`), a 55 % top
   line and a 36 % dark bottom line, over an outer dark hairline and the drop
-  shadow, so no bright square edge shows in Liquid Glass.
+  shadow, so no bright square edge shows in Frosted Glass.
 - The scrolling pane and the import dialog use a slim WebKit scrollbar
   without arrow buttons (`::-webkit-scrollbar`, no `scrollbar-width`), so no
   arrowed bar from the browser shows. Dialogs and the toast stay inside the card
   (`.modal-backdrop` and `#toast` are offset by the margin).
-- The Liquid Glass scene is the card's rounded rectangle, with its corner
+- The Frosted Glass scene is the card's rounded rectangle, with its corner
   radius read from the page (`settingsGlassScene`), so the native blur stops
   at the rounded edge.
 - **App window, not a browser page.** The WebView2 right-click menu (Back,
@@ -643,7 +668,7 @@ Animations are driven by the motion already present in the notch page (CSS
 clip/transform transitions and the Web Animations API for tab entry, press and
 orb motions). Version 0.2.0 makes them configurable.
 
-**Global controls** (Notch sub-tab, section "Animations"):
+**Global controls** (Animations tab):
 
 - **Animations** switch, default on. Off means every motion is instantaneous,
   as if reduced motion were on.
@@ -663,7 +688,7 @@ event.
 |---|---|---|
 | **Notch** (`open_close`) | Unfolding and folding the pill: clip, contour, rings stagger, orb | Style-driven: Fade on opacity, Slide on the clip travel, Bubble adds a small overshoot on the folded pill, Soft combines fade and slide |
 | **Detail card** (`card`) | Card and tail appearing and disappearing | Style-driven: Fade, Slide from the pill side, Bubble (small scale from 0.94 with overshoot), Soft; the exit plays the reverse faster (about 60 % of the duration) |
-| **Tab switch** (`tabs`) | Rings entering after a wheel switch | Style-driven, with the existing 28 ms stagger: Fade, Slide, Bubble, Soft |
+| **Tab switch** (`tabs`) | Rings entering after a wheel switch, and the pill resizing to the new tab when it holds a different number of rings | Style-driven, with the existing 28 ms stagger: Fade, Slide, Bubble, Soft. On a size change the pill grows or shrinks to its new width (flat edges) or height (upright edges) in the same style; the rings keep their size and are revealed or masked at the pill edge while it moves |
 | **Ring values** (`rings`) | Arc going from the previous reading to the new one | Smooth interpolation of the arc length and colour. Style and intensity are not used here (their controls are hidden for this event); only the Custom switch and duration apply. Off means the arc jumps to the new value as today |
 | **Threshold alert** (`alert`) | One pulse of the ring when a reading enters `warning` or `critical` | Style-driven pulse: Fade = short brightness flash; Slide = short nudge of the ring toward the screen edge; Bubble = scale to 1 + intensity·0.08 with ease-out; Soft = scale pulse plus flash. Fires only on severity increase, never every second |
 
@@ -680,6 +705,10 @@ event.
   changes, never as a permanent loop.
 - Ring interpolation runs only for rings on the visible tab and only while the
   notch is open; while folded, new readings are stored without animating.
+- The tab-switch resize uses the `tabs` style, duration and intensity (Bubble adds
+  a slight overshoot), is skipped while folded or at launch, and is instantaneous
+  when animations are off or reduced motion is on. A tab with the same ring count
+  leaves the pill still.
 - Press feedback on the orb and the existing carry/goo motions keep their
   current behaviour and are only scaled by the global switch and reduced
   motion; they are not part of the per-event table.
@@ -705,7 +734,7 @@ loads unchanged):
 | `border_follow_theme` | bool | `true` | Use theme `border`/`border_rest`; false = custom border |
 | `pill_width` | number | `1.0` | Pill width multiplier on screen, 0.60–1.40, step 0.05 |
 | `pill_height` | number | `1.0` | Pill height multiplier on screen, 0.60–1.40, step 0.05 |
-| `glass_glint` | bool | `true` | Pointer highlight on Liquid Glass (8.5) |
+| `glass_glint` | bool | `true` | Pointer highlight on Frosted Glass (8.5) |
 
 - `themes.json`: `{ "version": 1, "themes": [ { "id", "name", "dark": {token: hex}, "light": {token: hex} } ] }`.
 - Validation functions mirror the existing clamp helpers (opacity, duration,
@@ -808,14 +837,13 @@ key carries the mode name.
   redraws rings and card), one `applyOpacity()`, one `applyMaterial()`, and one
   `motion` settings object read by the animation helpers; the preview flag sits
   beside `onHover`/`fullScreen` in `foldAllowed` and `applyFullScreen`.
-- **`ui/settings.html`**: a sub-tab bar at the top of the Appearance pane with
-  one `<section class="pane">` per sub-tab; existing rows are moved inside
-  them unchanged. Themes list, editor and import/export UI sit in the Themes
-  panel, with their own commented script section. New strings go in the
-  existing single-line `I18N` / `I18N_MORE` tables (tests assert they stay on
-  one line).
-- **Structure tests** to keep with the existing HTML tests: three sub-tabs in
-  Appearance with matching `aria-controls` and panels; every static
+- **`ui/settings.html`**: seven sidebar tabs, each one `<section class="pane">`;
+  existing rows are moved inside them unchanged. Themes list, editor and
+  import/export UI sit in the Themes panel, with their own commented script
+  section. New strings go in the existing single-line `I18N` / `I18N_MORE`
+  tables (tests assert they stay on one line).
+- **Structure tests** to keep with the existing HTML tests: seven sidebar tabs
+  with matching `aria-controls` and panels, and no sub-tab bar; every static
   `data-i18n` key and every dynamic caption key present in all 10 language
   maps; new control ids present.
 - **Tests** (Rust): token parity between palettes, validation and clamps,
@@ -834,21 +862,31 @@ key carries the mode name.
 2. New strings present in all 10 languages; no clipped labels at 560 px.
 3. Replace the icon files supplied by the user: everything referenced by
    `tauri.conf.json` under `windows/codenotch/icons/` (the `.ico`, the PNG
-   sizes) and the tray icon PNG used by `tray.rs`.
+   sizes) and the tray icon PNG (`icons/tray-color.png`, loaded by
+   `src/trayicon.rs` for `tray.rs`).
 4. Update `README.md` / `INSTALL.md` (appearance features, screenshots) with
    the 0.2.0 installer name and SHA-256.
 5. Bump the version to 0.2.0 in `Cargo.toml`, `tauri.conf.json` and the lock
    file; commit, tag, build the installer, publish the GitHub release.
 
+Release status: the version is 0.2.0 in `Cargo.toml`, `tauri.conf.json` and
+`windows/Cargo.lock`; the NSIS installer is built
+(`PerfNotch_0.2.0_x64-setup.exe`, SHA-256
+`5249268f2a2811c07236dfeebee72162ff5f12be81715f8eba5f6cf37cb2eb99`); the
+supplied icons are in place; `README.md` and `INSTALL.md` are updated with the
+new installer name, SHA-256 and appearance screenshots. Remaining: the manual
+label check at 560 px, a full installer test (install, upgrade and uninstall),
+and the commit, tag `v0.2.0` and GitHub release.
+
 ### 8.12 Suggested work order
 
-1. Palette runtime and Appearance sub-tabs (move existing rows, no new
+1. Palette runtime and separate settings tabs (move existing rows, no new
    behaviour yet); update the palette test.
 2. Theme model, `themes.json`, built-in presets, Themes list, custom editor,
    Settings preview (pill forced open).
 3. `.tokens.json` import and export, dialog plugin.
 4. Pill opacity (folded/unfolded), border follow-theme migration, adaptive-pill
-   gating, Liquid Glass material.
+   gating, Frosted Glass material.
 5. Animations: global controls and per-event overrides; ring interpolation and
    threshold pulse; reduced-motion handling.
 6. Translations, screenshots, docs, version 0.2.0 and release.

@@ -8,7 +8,7 @@
      is empty meanwhile, so what is drawn here has to be that notch to the pixel: the palette and the
      cells below are notch.html's, and test-light-surface.cjs holds the two to each other. */
   /* The same 15 colour tokens as notch.html (8.2): the active theme applies to the carried
-     notch too, and Liquid Glass gives it the same translucent tint, sheen and rim. applyCarryLook()
+     notch too, and Frosted Glass gives it the same translucent tint, sheen and rim. applyCarryLook()
      writes --surf / --edge-live from the tokens and the opacity. */
   :root{
     --background:#000000; --border:#2e2e2e; --border_rest:#5c5c5c; --hole:#2a2a2a; --track:#303030;
@@ -106,7 +106,7 @@
 const invoke = window.__TAURI__.core.invoke;
 const listen = window.__TAURI__.event.listen;
 
-/* ---- theme, opacity and Liquid Glass (8.2, 8.4, 8.5) ------------------------------------- */
+/* ---- theme, opacity and Frosted Glass (8.2, 8.4, 8.5) ------------------------------------- */
 let carryMaterial='standard', carryOpacity={folded:1,unfolded:1};
 const CARRY_TOKENS=['background','border','border_rest','hole','track','ok','warning','critical','text','text_secondary','text_muted','card','card_rule','glass','glass_shine'];
 function hexToRgbaCarry(hex,alpha){

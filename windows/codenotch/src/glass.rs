@@ -1,4 +1,4 @@
-//! Real desktop blur behind the Liquid Glass material (8.5).
+//! Real desktop blur behind the Frosted Glass material (8.5).
 //!
 //! The pill, its fillets, the detail card and its tail sit over the desktop of a transparent
 //! always-on-top window. CSS `backdrop-filter` only sees the page's own pixels, so on its own the
@@ -73,6 +73,12 @@ pub enum GlassShape {
         h: f64,
         f: f64,
         r: f64,
+        /// End fillets left out because they would cross the monitor edge (start = left/top,
+        /// end = right/bottom).
+        #[serde(default)]
+        cut_start: bool,
+        #[serde(default)]
+        cut_end: bool,
         #[serde(default)]
         clip: Option<GlassClip>,
     },
@@ -153,31 +159,42 @@ impl Frame {
 }
 
 /// The pill and its two concave fillets, following the contour SVG's `openPath` (notch.html
-/// `paintPillContour`) so the blurred shape and the drawn contour are the same silhouette.
-pub fn notch_commands(edge: &str, x: f64, y: f64, w: f64, h: f64, f: f64, r: f64) -> Vec<Cmd> {
+/// `paintPillContour`) so the blurred shape and the drawn contour are the same silhouette. An end
+/// whose fillet is cut meets the monitor edge straight, as the page's contour path does.
+pub fn notch_commands(edge: &str, x: f64, y: f64, w: f64, h: f64, f: f64, r: f64, cut_start: bool, cut_end: bool) -> Vec<Cmd> {
     let frame = Frame::new(edge, x, y, w);
     let (w, h, f, r) = (w as f32, h as f32, f as f32, r.max(0.0) as f32);
     let r = r.min(w / 2.0).min(h / 2.0);
     let pt = |u: f32, v: f32| frame.map(u, v);
-    vec![
-        { let (px, py) = pt(w, 0.0); Cmd::Move(px, py) },
-        frame.arc(w - f, f, w - f, 0.0, f, true),
-        { let (px, py) = pt(r, f); Cmd::Line(px, py) },
-        {
-            let (cx, cy) = pt(0.0, f);
-            let (px, py) = pt(0.0, f + r);
-            Cmd::Quad(cx, cy, px, py)
-        },
-        { let (px, py) = pt(0.0, f + h - r); Cmd::Line(px, py) },
-        {
-            let (cx, cy) = pt(0.0, f + h);
-            let (px, py) = pt(r, f + h);
-            Cmd::Quad(cx, cy, px, py)
-        },
-        { let (px, py) = pt(w - f, f + h); Cmd::Line(px, py) },
-        frame.arc(w, h + 2.0 * f, w - f, h + 2.0 * f, f, true),
-        Cmd::Close,
-    ]
+    let mut cmds = Vec::with_capacity(9);
+    if cut_start {
+        let (px, py) = pt(w, f);
+        cmds.push(Cmd::Move(px, py));
+    } else {
+        let (px, py) = pt(w, 0.0);
+        cmds.push(Cmd::Move(px, py));
+        cmds.push(frame.arc(w - f, f, w - f, 0.0, f, true));
+    }
+    let (px, py) = pt(r, f);
+    cmds.push(Cmd::Line(px, py));
+    let (cx, cy) = pt(0.0, f);
+    let (px, py) = pt(0.0, f + r);
+    cmds.push(Cmd::Quad(cx, cy, px, py));
+    let (px, py) = pt(0.0, f + h - r);
+    cmds.push(Cmd::Line(px, py));
+    let (cx, cy) = pt(0.0, f + h);
+    let (px, py) = pt(r, f + h);
+    cmds.push(Cmd::Quad(cx, cy, px, py));
+    if cut_end {
+        let (px, py) = pt(w, f + h);
+        cmds.push(Cmd::Line(px, py));
+    } else {
+        let (px, py) = pt(w - f, f + h);
+        cmds.push(Cmd::Line(px, py));
+        cmds.push(frame.arc(w, h + 2.0 * f, w - f, h + 2.0 * f, f, true));
+    }
+    cmds.push(Cmd::Close);
+    cmds
 }
 
 /// The detail card's curved tail (`#tail` clip-path, notch.html), fitted to its box.
@@ -375,6 +392,8 @@ struct PillKey {
     h: f64,
     f: f64,
     r: f64,
+    cut_start: bool,
+    cut_end: bool,
 }
 
 /// What the tail's local outline depends on. Its position is the sprite's offset, so a card
@@ -599,13 +618,13 @@ fn apply(layer: &mut Layer, scene: &GlassScene) -> WinResult<()> {
         size_visuals(layer, w, h)?;
     }
 
-    let mut notch: Option<(&str, f64, f64, f64, f64, f64, f64, Option<GlassClip>)> = None;
+    let mut notch: Option<(&str, f64, f64, f64, f64, f64, f64, bool, bool, Option<GlassClip>)> = None;
     let mut card: Option<(f64, f64, f64, f64, f64)> = None;
     let mut tail: Option<(String, f64, f64, f64, f64)> = None;
     for shape in &scene.shapes {
         match shape {
-            GlassShape::Notch { edge, x, y, w, h, f, r, clip } => {
-                notch = Some((edge.as_str(), *x, *y, *w, *h, *f, *r, *clip));
+            GlassShape::Notch { edge, x, y, w, h, f, r, cut_start, cut_end, clip } => {
+                notch = Some((edge.as_str(), *x, *y, *w, *h, *f, *r, *cut_start, *cut_end, *clip));
             }
             GlassShape::Round { x, y, w, h, r } => card = Some((*x, *y, *w, *h, *r)),
             GlassShape::Tail { edge, x, y, w, h } => {
@@ -615,10 +634,10 @@ fn apply(layer: &mut Layer, scene: &GlassScene) -> WinResult<()> {
     }
 
     match notch {
-        Some((edge, x, y, w, h, f, r, clip)) => {
-            let key = PillKey { edge: edge.to_string(), x, y, w, h, f, r };
+        Some((edge, x, y, w, h, f, r, cut_start, cut_end, clip)) => {
+            let key = PillKey { edge: edge.to_string(), x, y, w, h, f, r, cut_start, cut_end };
             if layer.pill_key.as_ref() != Some(&key) {
-                let cmds = notch_commands(edge, x, y, w, h, f, r);
+                let cmds = notch_commands(edge, x, y, w, h, f, r, cut_start, cut_end);
                 let path = path_clip(&layer.compositor, cmds)?;
                 let geom_clip = layer.compositor.CreateGeometricClipWithGeometry(&path)?;
                 layer.pill_sprite.SetClip(&geom_clip)?;
@@ -684,7 +703,7 @@ mod tests {
     #[test]
     fn the_notch_outline_covers_the_pill_and_both_fillets() {
         // Right edge: contour box 70 wide, 100 tall + 2 × 38.7 fillets; pill 70 × 100.
-        let cmds = notch_commands("right", 100.0, 10.0, 70.0, 100.0, 38.7, 20.0);
+        let cmds = notch_commands("right", 100.0, 10.0, 70.0, 100.0, 38.7, 20.0, false, false);
         assert_eq!(cmds.len(), 9);
         match cmds[0] {
             Cmd::Move(x, y) => assert!(near((x, y), (170.0, 10.0)), "starts at the screen edge: {x},{y}"),
@@ -708,8 +727,37 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_fillet_leaves_the_pill_body_on_the_screen_edge() {
+        // Top edge, left fillet cut: the body starts straight on the screen edge, with no first arc.
+        let cmds = notch_commands("top", 50.0, 0.0, 70.0, 100.0, 38.7, 20.0, true, false);
+        assert_eq!(cmds.len(), 8, "one arc fewer than the two-fillet outline");
+        match cmds[0] {
+            Cmd::Move(x, y) => assert!(near((x, y), (50.0 + 38.7, 0.0)), "body meets the edge at its top corner: {x},{y}"),
+            _ => panic!("a path starts with Move"),
+        }
+        assert!(matches!(cmds[1], Cmd::Line(..)), "the top runs straight from the edge");
+        match cmds[6] {
+            Cmd::Arc { .. } => {}
+            _ => panic!("the uncut bottom fillet keeps its arc"),
+        }
+        // Right edge, right fillet cut: the body ends straight on the screen edge, with no last arc.
+        let cmds = notch_commands("right", 100.0, 10.0, 70.0, 100.0, 38.7, 20.0, false, true);
+        assert_eq!(cmds.len(), 8);
+        match cmds[6] {
+            Cmd::Line(x, y) => assert!(near((x, y), (170.0, 10.0 + 38.7 + 100.0)), "body ends on the edge: {x},{y}"),
+            _ => panic!("the bottom of the body is a straight line to the edge"),
+        }
+        assert!(matches!(cmds[7], Cmd::Close));
+        // Both cut: the body is the whole outline, still bounded by the screen edge.
+        let cmds = notch_commands("top", 50.0, 0.0, 70.0, 100.0, 38.7, 20.0, true, true);
+        assert_eq!(cmds.len(), 7);
+        assert!(matches!(cmds[5], Cmd::Line(..)));
+        assert!(matches!(cmds[6], Cmd::Close));
+    }
+
+    #[test]
     fn mirrored_and_rotated_edges_flip_the_arc_sweep_when_the_frame_mirrors() {
-        let sweep = |edge: &str| match notch_commands(edge, 0.0, 0.0, 70.0, 100.0, 38.7, 20.0)[1] {
+        let sweep = |edge: &str| match notch_commands(edge, 0.0, 0.0, 70.0, 100.0, 38.7, 20.0, false, false)[1] {
             Cmd::Arc { cw, .. } => cw,
             _ => panic!("arc expected"),
         };
@@ -720,7 +768,7 @@ mod tests {
 
         // Top edge: thickness along y, length along x; the contour box starts at the window's
         // top-left corner (pill.left - fillet, pill.top) and the pill hangs below the screen edge.
-        let cmds = notch_commands("top", 50.0, 0.0, 70.0, 100.0, 38.7, 20.0);
+        let cmds = notch_commands("top", 50.0, 0.0, 70.0, 100.0, 38.7, 20.0, false, false);
         match cmds[0] {
             Cmd::Move(x, y) => assert!(near((x, y), (50.0, 0.0)), "the path starts at the contour box corner on the screen edge"),
             _ => panic!("move expected"),
@@ -804,7 +852,19 @@ mod tests {
         )
         .expect("open notch decodes");
         match &open.shapes[0] {
-            GlassShape::Notch { clip, .. } => assert!(clip.is_none()),
+            GlassShape::Notch { clip, cut_start, cut_end, .. } => {
+                assert!(clip.is_none());
+                assert!(!cut_start && !cut_end, "a scene without cut fields keeps both fillets");
+            }
+            _ => panic!("notch expected"),
+        }
+        // The page's cut flags decode on the notch shape.
+        let cut: GlassScene = serde_json::from_str(
+            r#"{"width":1,"height":1,"shapes":[{"kind":"notch","edge":"top","x":0,"y":0,"w":82,"h":196,"f":48.4,"r":25,"cut_start":false,"cut_end":true}]}"#,
+        )
+        .expect("cut notch decodes");
+        match &cut.shapes[0] {
+            GlassShape::Notch { cut_start, cut_end, .. } => assert!(!cut_start && *cut_end),
             _ => panic!("notch expected"),
         }
     }

@@ -20,10 +20,12 @@ WebView2 interface of PerfNotch, in plain HTML, CSS, SVG and JavaScript.
   The pill mechanics are kept: four edges, dragging along the edge (Alt + drag
   or grip dots), settings orb, "Show on hover" fold, full-screen mode,
   anticipation and border styles.
-- **settings.html**: settings in two tabs, Appearance (display, detail card,
-  default tab, full screen, adaptive pill, size, theme, anti-aliasing, border,
-  edge, screen, recentre) and General (notification area icon, language,
-  version, data folder, credit to Codenotch).
+- **settings.html**: settings in seven sidebar tabs: Notch (display, detail
+  card, default tab, full screen, adaptive pill, size, opacity), Material
+  (Standard, Frosted Glass, cursor glint), Animations, Border (border and
+  anti-aliasing), Position (edge, screen, recentre), Themes (theme list and
+  editor) and General (notification area icon, language, updates, version,
+  data folder, credit to Codenotch).
 - **carry.html**: overlay drawn while the pill is dragged along the edge of the
   screen; it uses the same cells and the same palette as `notch.html`.
 

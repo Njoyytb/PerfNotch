@@ -1,21 +1,21 @@
 # Installation guide
 
-This guide shows how to install PerfNotch 0.1.2 on Windows 10 or 11 (64-bit).
+This guide shows how to install PerfNotch 0.2.0 on Windows 10 or 11 (64-bit).
 The screenshots were taken on Windows 11 with the English installer.
 
 ## 1. Download the installer
 
-Download `PerfNotch_0.1.2_x64-setup.exe` from the
+Download `PerfNotch_0.2.0_x64-setup.exe` from the
 [Releases page](https://github.com/Njoyytb/PerfNotch/releases/latest).
 
 The installer is not code-signed yet. If Microsoft Defender SmartScreen shows
 a warning, click **More info**, then **Run anyway**. The SHA-256 hash of the
-v0.1.2 installer is
-`f508f082fa0c63adc3cd115e6bc3c37a86460f710c60fc35b2af329b6c5902e3`.
+v0.2.0 installer is
+`5249268f2a2811c07236dfeebee72162ff5f12be81715f8eba5f6cf37cb2eb99`.
 
 ## 2. Welcome
 
-Double-click `PerfNotch_0.1.2_x64-setup.exe`. The setup wizard opens on the
+Double-click `PerfNotch_0.2.0_x64-setup.exe`. The setup wizard opens on the
 welcome page. Click **Next >**.
 
 ![Welcome to PerfNotch Setup](docs/images/install/1-welcome.png)
@@ -23,7 +23,7 @@ welcome page. Click **Next >**.
 ## 3. Install location
 
 Setup installs PerfNotch for the current user in `%LOCALAPPDATA%\PerfNotch`
-(`C:\Users\<you>\AppData\Local\PerfNotch`) and needs about 5.5 MB of disk
+(`C:\Users\<you>\AppData\Local\PerfNotch`) and needs about 8 MB of disk
 space. No administrator rights or restart are needed. Click **Next >** to keep
 this folder, or **Browse...** to choose another one.
 
@@ -51,8 +51,9 @@ Click **Finish**.
 
 ## 6. After installation
 
-The pill docks to the left edge of the screen and shows the Main tab (CPU,
-RAM, GPU). Scroll the mouse wheel over the pill to switch tabs, click a ring
+The pill docks to the top edge of the screen and shows the Main tab (CPU,
+RAM, GPU). On a fresh install it rests as a small pill: move the pointer to it
+to open it. Scroll the mouse wheel over the pill to switch tabs, click a ring
 to open its detail card, and click the small orb under the pill to open the
 settings.
 

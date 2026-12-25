@@ -1,5 +1,5 @@
 //! What is behind the folded pill, so the pill can be drawn in whichever colour stands out there.
-//! Opt-in (Appearance → Adaptive pill), since it reads the screen. Off, or with the notch open, the
+//! Opt-in (Notch tab → Adaptive pill), since it reads the screen. Off, or with the notch open, the
 //! thread here sleeps until it is told otherwise: it neither reads nor wakes.
 //!
 //! Folded, the pill is all the notch shows, and it sits over whatever window or wallpaper reaches

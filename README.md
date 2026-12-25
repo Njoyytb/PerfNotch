@@ -9,6 +9,11 @@ Temperature (NVIDIA GPU), Storage (internal and external drives) and Battery
 (device battery and connected Bluetooth Low Energy devices). No administrator
 rights are needed.
 
+Version 0.2.0 is an appearance update: colour themes (Default, Amber, Ocean,
+Forest, Lavender and OLED, plus custom themes with import and export), pill
+opacity, a Frosted Glass material and adjustable animations. Settings has seven
+tabs: Notch, Material, Animations, Border, Position, Themes and General.
+
 The application builds and runs on Windows only.
 
 ## Download and install
@@ -46,8 +51,8 @@ Windows SmartScreen and some antivirus engines can flag the unsigned
 installer as a false positive. In the SmartScreen window, choose **More info**,
 then **Run anyway**.
 
-- Installer of release v0.1.2 (`PerfNotch_0.1.2_x64-setup.exe`) SHA-256:
-  `f508f082fa0c63adc3cd115e6bc3c37a86460f710c60fc35b2af329b6c5902e3`
+- Installer of release v0.2.0 (`PerfNotch_0.2.0_x64-setup.exe`) SHA-256:
+  `5249268f2a2811c07236dfeebee72162ff5f12be81715f8eba5f6cf37cb2eb99`
 - Source code: <https://github.com/Njoyytb/PerfNotch>
 - Build command, in `windows/codenotch`:
 
@@ -57,20 +62,22 @@ npx --yes @tauri-apps/cli@2 build
 
 ## Screenshots
 
+The screenshots show the Default theme with the Frosted Glass material.
+
 | Main tab | Network tab | Temperature tab |
 | --- | --- | --- |
 | <img src="docs/images/demo/main.png" width="300" alt="Main tab with the CPU detail card open"> | <img src="docs/images/demo/network.png" width="300" alt="Network tab with the ping detail card open"> | <img src="docs/images/demo/temperature.png" width="300" alt="Temperature tab with the GPU detail card open"> |
 
-Settings window (Appearance tab):
+Settings window (Notch tab, Frosted Glass material):
 
-![PerfNotch Settings, Appearance tab](docs/images/demo/settings-appearance.png)
+![PerfNotch Settings, Notch tab](docs/images/demo/settings-notch.png)
 
 ## Structure
 
 - `windows/codenotch/`: Rust + Tauri 2 (WebView2) application, icons and HTML
   pages of the interface.
 - `windows/Cargo.toml`: Cargo workspace and release profile.
-- `specification.md`: the original v1 specification.
+- `specification.md`: the original v1 specification and the 0.2.0 appearance update.
 
 Detailed documentation: [`windows/codenotch/README.md`](windows/codenotch/README.md).
 

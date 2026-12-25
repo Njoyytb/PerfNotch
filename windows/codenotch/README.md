@@ -38,15 +38,33 @@ reading only serves as a baseline, as for the CPU).
 By default, a click on a ring opens its detail card (usage, cores, memory used
 out of the total). A second click on the same ring closes it, and a click on
 another ring moves the card there. The **Detail card** setting in
-Settings > Appearance switches back to hover; the choice is saved in
+Settings > Notch switches back to hover; the choice is saved in
 `config.json` (`details_on_click`).
 
 The pill shows one tab at a time. The mouse wheel over the pill switches to the
 next or previous tab (the card keeps its own scrolling and closes on a tab
 change). The main tab, CPU / RAM / GPU, shows first by default; the **Default
-tab** setting in Settings > Appearance selects the one shown at startup
+tab** setting in Settings > Notch selects the one shown at startup
 (`default_tab` in `config.json`). Changing tabs with the wheel does not change
 that choice.
+
+## Appearance (0.2.0)
+
+Version 0.2.0 adds appearance settings in seven sidebar tabs: Notch (display,
+detail card, default tab, full screen, adaptive pill, size, opacity), Material
+(Standard, Frosted Glass, cursor glint), Animations, Border (border and
+anti-aliasing), Position, Themes, and General.
+
+- **Themes**: six built-in themes (Default, Amber, Ocean, Forest, Lavender and
+  OLED), each with a dark and a light palette of 15 colour tokens. Custom
+themes are stored in `%APPDATA%\PerfNotch\themes.json`; the Themes tab has an
+  editor and `.tokens.json` import and export.
+- **Opacity**: set separately for the folded pill and the open pill with its
+  card.
+- **Frosted Glass**: blurs the desktop behind the pill, the card and Settings.
+  Adaptive pill is suspended while Frosted Glass is active.
+- **Animations**: a global style, duration and intensity, with per-event
+  overrides; Windows reduced motion turns them off.
 
 ## Contract and registry
 

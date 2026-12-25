@@ -23,6 +23,8 @@ use tauri::{AppHandle, Emitter, Manager};
 pub const NOTCH_W: f64 = 360.0;
 /// The notch window's long side: the upright window's height, and both sides of the flat one.
 pub const NOTCH_LONG: f64 = 650.0;
+/// Flare radius of the pill's end fillets in design pixels, matching `--fillet` in `ui/notch.html`.
+pub(crate) const FILLET_CSS: f64 = 38.7;
 /// Build tag written to run.log at startup.
 pub const BUILD: &str = "perfnotch-1";
 
@@ -142,6 +144,15 @@ pub fn screens(app: &AppHandle) -> Vec<Screen> {
     out
 }
 
+/// The attached monitors' rectangles and scales in a stable order: the watch compares this key so
+/// a monitor added, removed or moved, or a scale change, re-places the notch and refreshes its
+/// fillet cuts and monitor clip.
+fn monitor_layout_key(list: &[Screen]) -> Vec<(i32, i32, i32, i32, u64)> {
+    let mut key: Vec<_> = list.iter().map(|s| (s.x, s.y, s.w, s.h, s.scale.to_bits())).collect();
+    key.sort_unstable();
+    key
+}
+
 /// The monitor the notch should sit on: the configured one while it is still attached, else primary.
 fn target_screen(app: &AppHandle) -> Option<Screen> {
     attached_screen(app).map(fullscreen::apply)
@@ -182,6 +193,58 @@ fn edge_origin(s: &Screen, edge: &str, ww: i32, wh: i32, ratio: f64, pill_len: f
         "bottom" => (along(ax, aw, ww), ay + ah - wh),
         _ => (ax + aw - ww, along(ay, ah, wh)),
     }
+}
+
+/// End fillets to leave out because they would reach or cross `s`'s monitor boundary: the first
+/// is the start end (left on flat edges, top on upright ones), the second the end (right or
+/// bottom). `x, y, ww, wh` are the placed window's physical bounds, `pill_len` the pill body's
+/// physical length along the edge and `size` the UI scale; the fillet reaches
+/// `FILLET_CSS * scale * size` from each body end, and touching the boundary counts so its stroke
+/// cannot bleed onto a monitor next to it. A taskbar margin wide enough for the fillet keeps that
+/// end.
+fn fillet_cuts(s: &Screen, edge: &str, x: i32, y: i32, ww: i32, wh: i32, pill_len: f64, size: f64) -> [bool; 2] {
+    let reach = FILLET_CSS * s.scale * size;
+    let (body_centre, mon_lo, mon_hi) = if config::edge_is_vertical(edge) {
+        (y as f64 + wh as f64 / 2.0, s.y as f64, (s.y + s.h) as f64)
+    } else {
+        (x as f64 + ww as f64 / 2.0, s.x as f64, (s.x + s.w) as f64)
+    };
+    [
+        body_centre - pill_len / 2.0 - reach <= mon_lo,
+        body_centre + pill_len / 2.0 + reach >= mon_hi,
+    ]
+}
+
+/// Root clip for the notch page in CSS px, from the window's top, right, bottom and left. On
+/// each side where the window hangs past `s` onto a monitor next to it, the window is clipped
+/// to `s`'s boundary with `CLIP_PAD_PHYS` of margin, so a cut fillet end, a border or a shadow
+/// drawn on the overhanging part cannot leave a sliver on that monitor. A side with no monitor
+/// next to it, or a side the window does not hang past (the resting side at the work-area edge,
+/// or a taskbar margin), gets no clip: the window itself ends there, inside `s`.
+fn monitor_clip(s: &Screen, all: &[Screen], x: i32, y: i32, ww: i32, wh: i32, css: f64) -> [f64; 4] {
+    let (mut top, mut right, mut bottom, mut left) = (false, false, false, false);
+    for o in all {
+        let x_overlap = o.x < s.x + s.w && s.x < o.x + o.w;
+        let y_overlap = o.y < s.y + s.h && s.y < o.y + o.h;
+        if x_overlap {
+            top |= o.y + o.h == s.y;
+            bottom |= o.y == s.y + s.h;
+        }
+        if y_overlap {
+            right |= o.x == s.x + s.w;
+            left |= o.x + o.w == s.x;
+        }
+    }
+    let css = css.max(0.01);
+    let side = |neighbour: bool, overhang: f64| {
+        if neighbour && overhang > 0.0 { (overhang + CLIP_PAD_PHYS) / css } else { 0.0 }
+    };
+    [
+        side(top, s.y as f64 - y as f64),
+        side(right, (x + ww - (s.x + s.w)) as f64),
+        side(bottom, (y + wh - (s.y + s.h)) as f64),
+        side(left, (s.x - x) as f64),
+    ]
 }
 
 /// The landing whose pill is being kept out of sight, or 0.
@@ -248,6 +311,19 @@ fn along_at(pos: i32, len: i32, start: i32, span: i32, pill_len: f64) -> f64 {
 /// hot rectangle is the pill itself), with its edge; falls back to the designed length until the
 /// page reports for the current edge.
 static PILL_LEN: Mutex<Option<(String, f64)>> = Mutex::new(None);
+
+/// Which end fillets to leave out because they would cross the target monitor boundary: the
+/// start end (left on flat edges, top on upright ones) and the end (right or bottom).
+static FILLET_CUT: Mutex<[bool; 2]> = Mutex::new([false, false]);
+
+/// Extra physical pixels kept inside a monitor edge when the page is clipped against a monitor
+/// next to it: enough that border anti-aliasing and the fractional window placement cannot leave
+/// a 1-2 px sliver on that monitor.
+const CLIP_PAD_PHYS: f64 = 1.5;
+
+/// Root clip pushed to the page, in its CSS px: top, right, bottom, left. Zero on a side means
+/// no clipping there.
+static MONITOR_CLIP: Mutex<[f64; 4]> = Mutex::new([0.0; 4]);
 
 /// The designed pill length for an edge at scale `ui`: upright it is padding, gaps and three
 /// cells; flat it is the same row at its width multiplier with its rings fitted to the thickness.
@@ -341,8 +417,14 @@ pub fn place_notch(app: &AppHandle) {
         let insets = work_insets(&mon, placed.0, placed.1, placed.2, placed.3).map(|v| v as f64 / css);
         *NOTCH_INSETS.lock().unwrap() = insets;
         let _ = w.emit("notch_insets", insets);
+        let cuts = fillet_cuts(&mon, &edge, placed.0, placed.1, placed.2, placed.3, pill_len, size);
+        *FILLET_CUT.lock().unwrap() = cuts;
+        let _ = w.emit("notch_fillet_cut", cuts);
+        let clip = monitor_clip(&mon, &screens(app), placed.0, placed.1, placed.2, placed.3, css);
+        *MONITOR_CLIP.lock().unwrap() = clip;
+        let _ = w.emit("notch_monitor_clip", clip);
         applog(&format!(
-            "notch placed build={BUILD}: edge={edge} pos=({x},{y}) size=({ww}x{wh}) inner={:?} win_scale={scale} mon_scale={ms} notch_size={size} monitor={:?}=({},{} {}x{}) work={:?} card_insets_css={insets:?}",
+            "notch placed build={BUILD}: edge={edge} pos=({x},{y}) size=({ww}x{wh}) inner={:?} win_scale={scale} mon_scale={ms} notch_size={size} monitor={:?}=({},{} {}x{}) work={:?} card_insets_css={insets:?} fillet_cut={cuts:?} monitor_clip={clip:?}",
             w.inner_size().map(|s| (s.width, s.height)).unwrap_or((0, 0)),
             mon.name,
             mon.x,
@@ -356,8 +438,39 @@ pub fn place_notch(app: &AppHandle) {
 
 /// Bumped by every placement and every glide, so a glide still under way stops.
 static GLIDE: Mutex<u32> = Mutex::new(0);
-/// The fold's own 360 ms, on its curve (notch.html).
-const GLIDE_MS: f64 = 360.0;
+
+/// Windows "Reduce animations" (SPI_GETCLIENTAREAANIMATION), the accessibility switch behind
+/// prefers-reduced-motion. A failed read leaves animations on, as the page does.
+fn system_reduced_motion() -> bool {
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut enabled = BOOL(1);
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut BOOL as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_ok() && !enabled.as_bool()
+}
+
+/// The notch's glide duration: the open_close duration (or its per-event override), or None when
+/// animations are off so the notch jumps to its new place.
+fn glide_duration_for(c: &config::Config) -> Option<f64> {
+    if !c.animations {
+        return None;
+    }
+    let d = c
+        .anim_events
+        .get("open_close")
+        .and_then(|e| e.duration)
+        .unwrap_or(c.anim_duration);
+    Some(config::clamp_anim_duration(d))
+}
 
 /// CSS `cubic-bezier(.32, .72, .24, 1)` at `t`.
 fn glide_curve(t: f64) -> f64 {
@@ -376,7 +489,8 @@ fn glide_curve(t: f64) -> f64 {
     bezier(0.72, 1.0, (lo + hi) / 2.0)
 }
 
-/// `place_notch`, but moved there over the fold's 360 ms instead of in one step.
+/// `place_notch`, but moved there over the animation duration instead of in one step. Jumps when
+/// animations are off or Windows "Reduce animations" is on.
 pub(crate) fn glide_notch(app: &AppHandle) {
     let gen = {
         let mut g = GLIDE.lock().unwrap();
@@ -388,12 +502,16 @@ pub(crate) fn glide_notch(app: &AppHandle) {
         place_notch(app);
         return;
     };
-    let (edge, ratio) = {
+    let (edge, ratio, duration_ms) = {
         let st = app.state::<AppState>();
         let c = lock_or_recover(&st.cfg);
         let edge = config::edge_or_default(&c.notch_edge);
         let ratio = c.along(&edge);
-        (edge, ratio)
+        (edge, ratio, glide_duration_for(&c))
+    };
+    let Some(duration_ms) = duration_ms.filter(|_| !system_reduced_motion()) else {
+        place_notch(app);
+        return;
     };
     let pill_len = pill_len_physical(app, &mon, &edge);
     let to = edge_origin(&mon, &edge, size.width as i32, size.height as i32, ratio, pill_len);
@@ -401,9 +519,12 @@ pub(crate) fn glide_notch(app: &AppHandle) {
         place_notch(app);
         return;
     }
+    let all = screens(app);
+    let ui = ui_scale(app);
+    let css = (mon.scale * ui).max(0.01);
     let start = std::time::Instant::now();
     loop {
-        let t = (start.elapsed().as_secs_f64() * 1000.0 / GLIDE_MS).min(1.0);
+        let t = (start.elapsed().as_secs_f64() * 1000.0 / duration_ms).min(1.0);
         let k = glide_curve(t);
         let x = from.x + ((to.0 - from.x) as f64 * k).round() as i32;
         let y = from.y + ((to.1 - from.y) as f64 * k).round() as i32;
@@ -413,6 +534,24 @@ pub(crate) fn glide_notch(app: &AppHandle) {
                 return;
             }
             let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+        // The window has left its old spot: update the fillet cuts and the monitor clip for each
+        // frame, so a fillet or border cannot sit on the next monitor during the move.
+        let cuts = fillet_cuts(&mon, &edge, x, y, size.width as i32, size.height as i32, pill_len, ui);
+        {
+            let mut prev = FILLET_CUT.lock().unwrap();
+            if *prev != cuts {
+                *prev = cuts;
+                let _ = w.emit("notch_fillet_cut", cuts);
+            }
+        }
+        let clip = monitor_clip(&mon, &all, x, y, size.width as i32, size.height as i32, css);
+        {
+            let mut prev = MONITOR_CLIP.lock().unwrap();
+            if *prev != clip {
+                *prev = clip;
+                let _ = w.emit("notch_monitor_clip", clip);
+            }
         }
         if t >= 1.0 {
             break;
@@ -435,10 +574,12 @@ fn next_frame() {
 /// How often the work area is re-read.
 const WORK_AREA_POLL_MS: u64 = 1000;
 
-/// Puts the notch back on its edge when the work area moves under it, and follows theme changes.
+/// Puts the notch back on its edge when the work area or the monitor layout changes under it,
+/// and follows theme changes.
 fn start_work_area_watch(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last = attached_screen(&app).map(|s| s.work);
+        let mut last_layout = monitor_layout_key(&screens(&app));
         let mut last_theme = resolved_theme(&app);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(WORK_AREA_POLL_MS));
@@ -452,11 +593,13 @@ fn start_work_area_watch(app: AppHandle) {
                 apply_theme(&app);
             }
             let now = attached_screen(&app).map(|s| s.work);
-            if now == last {
+            let layout = monitor_layout_key(&screens(&app));
+            if now == last && layout == last_layout {
                 continue;
             }
-            applog(&format!("work area changed: {last:?} -> {now:?}"));
+            applog(&format!("display layout changed: work {last:?} -> {now:?}, monitors={layout:?}"));
             last = now;
+            last_layout = layout;
             place_notch(&app);
         }
     });
@@ -655,6 +798,12 @@ const HOT_PAD: f64 = 3.0;
 
 /// Is the cursor on something the window is there for?
 fn cursor_in_hot(rects: &[[f64; 4]], lx: f64, ly: f64, window: Option<(f64, f64)>) -> bool {
+    cursor_near(rects, lx, ly, window, HOT_PAD)
+}
+
+/// Is the cursor within `pad` physical pixels of a hot rectangle? The hot test uses HOT_PAD; the
+/// watchdog uses the same test with a wider pad to start its fast tick as the pointer approaches.
+fn cursor_near(rects: &[[f64; 4]], lx: f64, ly: f64, window: Option<(f64, f64)>, pad: f64) -> bool {
     if rects.is_empty() {
         return false;
     }
@@ -668,14 +817,22 @@ fn cursor_in_hot(rects: &[[f64; 4]], lx: f64, ly: f64, window: Option<(f64, f64)
     // connects the pill to the card; the transparent space around them stays click-through so a
     // click beside a card, even one pinned open, reaches the app behind it.
     rects.iter().any(|r| {
-        lx >= r[0] - HOT_PAD
-            && ly >= r[1] - HOT_PAD
-            && lx < r[0] + r[2] + HOT_PAD
-            && ly < r[1] + r[3] + HOT_PAD
+        lx >= r[0] - pad
+            && ly >= r[1] - pad
+            && lx < r[0] + r[2] + pad
+            && ly < r[1] + r[3] + pad
     })
 }
 
+/// How often the pointer is checked while it is far from the notch window.
 const WATCHDOG_MS: u64 = 50;
+/// How often it is checked while it approaches the notch. The folded wake band is only 10 px deep,
+/// so a fast pointer crossed it between two 50 ms ticks and the first click landed on the window
+/// behind the pill. A 5 ms tick closes that race for a human hand.
+const NEAR_WATCHDOG_MS: u64 = 5;
+/// Physical pixels around the hot rectangles where the fast tick starts, so it is already running
+/// when the pointer reaches the pill.
+const APPROACH_PAD: f64 = 160.0;
 const LEAVE_MS: u64 = 300;
 
 /// Screen rectangle of a native window: left, top, width and height in physical pixels.
@@ -696,6 +853,57 @@ fn pointer_at() -> Option<(i32, i32)> {
     Some((p.x, p.y))
 }
 
+/// Sleeps for sub-tick durations without raising the system timer resolution. Plain Sleep rounds
+/// a 5 ms request up to the 15.6 ms tick; a high-resolution waitable timer (Windows 10 1803+)
+/// wakes on time. Falls back to thread::sleep when the timer cannot be made.
+struct Pace {
+    timer: Option<windows::Win32::Foundation::HANDLE>,
+}
+
+impl Pace {
+    fn new() -> Self {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Threading::{
+            CreateWaitableTimerExW, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
+        };
+        let timer = unsafe {
+            CreateWaitableTimerExW(
+                None,
+                PCWSTR::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
+        }
+        .ok();
+        Self { timer }
+    }
+
+    fn sleep(&self, ms: u64) {
+        if let Some(timer) = self.timer {
+            use windows::Win32::System::Threading::{SetWaitableTimer, WaitForSingleObject};
+            // A negative due time is relative, in 100 ns units.
+            let due = -(ms as i64) * 10_000;
+            if unsafe { SetWaitableTimer(timer, &due, 0, None, None, false) }.is_ok() {
+                unsafe {
+                    let _ = WaitForSingleObject(timer, u32::MAX);
+                }
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+impl Drop for Pace {
+    fn drop(&mut self) {
+        if let Some(timer) = self.timer {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(timer);
+            }
+        }
+    }
+}
+
 /// Watches the system cursor against the hot rectangles: gates click-through and emits pointer_left.
 fn start_pointer_watchdog(app: AppHandle) {
     // Straight Win32 reads: Tauri's window getters post a message to the event loop and wait for
@@ -708,12 +916,12 @@ fn start_pointer_watchdog(app: AppHandle) {
         return;
     };
     std::thread::spawn(move || {
-        let need = (LEAVE_MS / WATCHDOG_MS).max(1) as u8;
-        let mut miss = 0u8;
+        let pace = Pace::new();
         let mut click_through: Option<bool> = None;
+        let mut left_since: Option<std::time::Instant> = None;
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(WATCHDOG_MS));
             let (Some((wx, wy, ww, wh)), Some((cx, cy))) = (window_frame(hwnd), pointer_at()) else {
+                pace.sleep(WATCHDOG_MS);
                 continue;
             };
             let rects = HOT.lock().unwrap().clone();
@@ -727,20 +935,19 @@ fn start_pointer_watchdog(app: AppHandle) {
                 let _ = app.emit_to("notch", "notch_pointer", inside);
             }
 
-            if !EXPANDED.load(std::sync::atomic::Ordering::Relaxed) {
-                miss = 0;
-                continue;
-            }
-            if inside {
-                miss = 0;
+            let near = cursor_near(&rects, lx, ly, Some((ww as f64, wh as f64)), HOT_PAD + APPROACH_PAD);
+
+            if !EXPANDED.load(std::sync::atomic::Ordering::Relaxed) || inside {
+                left_since = None;
             } else {
-                miss += 1;
-                if miss >= need {
-                    miss = 0;
+                let since = *left_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= std::time::Duration::from_millis(LEAVE_MS) {
+                    left_since = None;
                     EXPANDED.store(false, std::sync::atomic::Ordering::Relaxed);
                     let _ = app.emit("pointer_left", ());
                 }
             }
+            pace.sleep(if near { NEAR_WATCHDOG_MS } else { WATCHDOG_MS });
         }
     });
 }
@@ -1119,6 +1326,87 @@ fn set_border_follow_theme(app: AppHandle, on: bool) -> bool {
     on
 }
 
+// ---------------- animations (8.7) ----------------
+
+/// The animation settings the Settings page edits and the notch page reads. `events` holds only
+/// the per-event overrides; an absent event follows the global style, duration and intensity.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct AnimSettings {
+    #[serde(default = "config::default_animations")]
+    pub enabled: bool,
+    #[serde(default = "config::default_anim_style")]
+    pub style: String,
+    #[serde(default = "config::default_anim_duration")]
+    pub duration: f64,
+    #[serde(default = "config::default_anim_intensity")]
+    pub intensity: f64,
+    #[serde(default)]
+    pub events: std::collections::BTreeMap<String, config::AnimEvent>,
+}
+
+fn animations_of(c: &config::Config) -> AnimSettings {
+    AnimSettings {
+        enabled: c.animations,
+        style: config::anim_style_or_default(&c.anim_style),
+        duration: config::clamp_anim_duration(c.anim_duration),
+        intensity: config::clamp_anim_intensity(c.anim_intensity),
+        events: config::normalize_anim_events(&c.anim_events),
+    }
+}
+
+fn normalize_anim_settings(input: &AnimSettings) -> AnimSettings {
+    AnimSettings {
+        enabled: input.enabled,
+        style: config::anim_style_or_default(&input.style),
+        duration: config::clamp_anim_duration(input.duration),
+        intensity: config::clamp_anim_intensity(input.intensity),
+        events: config::normalize_anim_events(&input.events),
+    }
+}
+
+#[tauri::command]
+fn get_animations(app: AppHandle) -> AnimSettings {
+    let st = app.state::<AppState>();
+    let c = lock_or_recover(&st.cfg);
+    animations_of(&c)
+}
+
+#[tauri::command]
+fn set_animations(app: AppHandle, settings: AnimSettings) -> AnimSettings {
+    let clean = normalize_anim_settings(&settings);
+    let value = {
+        let st = app.state::<AppState>();
+        let mut c = lock_or_recover(&st.cfg);
+        c.animations = clean.enabled;
+        c.anim_style = clean.style.clone();
+        c.anim_duration = clean.duration;
+        c.anim_intensity = clean.intensity;
+        c.anim_events = clean.events.clone();
+        config::save(&c);
+        animations_of(&c)
+    };
+    let _ = app.emit("animations", &value);
+    value
+}
+
+/// Restores the global defaults and clears every per-event Custom override.
+#[tauri::command]
+fn reset_animations(app: AppHandle) -> AnimSettings {
+    let value = {
+        let st = app.state::<AppState>();
+        let mut c = lock_or_recover(&st.cfg);
+        c.animations = config::default_animations();
+        c.anim_style = config::default_anim_style();
+        c.anim_duration = config::default_anim_duration();
+        c.anim_intensity = config::default_anim_intensity();
+        c.anim_events.clear();
+        config::save(&c);
+        animations_of(&c)
+    };
+    let _ = app.emit("animations", &value);
+    value
+}
+
 // ---------------- what is on screen ----------------
 
 #[derive(serde::Serialize, Clone)]
@@ -1269,6 +1557,18 @@ fn reset_notch_position(app: AppHandle) {
 #[tauri::command]
 fn get_notch_insets() -> [f64; 4] {
     *NOTCH_INSETS.lock().unwrap()
+}
+
+/// Which end fillets the placement leaves out because they would cross its monitor boundary.
+#[tauri::command]
+fn get_notch_fillets() -> [bool; 2] {
+    *FILLET_CUT.lock().unwrap()
+}
+
+/// The root clip that keeps the page on its own monitor, in CSS px: top, right, bottom, left.
+#[tauri::command]
+fn get_notch_monitor_clip() -> [f64; 4] {
+    *MONITOR_CLIP.lock().unwrap()
 }
 
 #[tauri::command]
@@ -1540,6 +1840,9 @@ fn main() {
             set_glass_scene,
             get_border_follow_theme,
             set_border_follow_theme,
+            get_animations,
+            set_animations,
+            reset_animations,
             get_adaptive_available,
             get_ui_flags,
             set_ui_flags,
@@ -1554,6 +1857,8 @@ fn main() {
             reset_notch_position,
             get_notch_edge,
             get_notch_insets,
+            get_notch_fillets,
+            get_notch_monitor_clip,
             set_notch_edge,
             get_monitors,
             set_notch_monitor,
@@ -1587,7 +1892,7 @@ fn main() {
             place_notch(&handle);
             apply_theme(&handle);
             if let Some(w) = handle.get_webview_window("notch") {
-                // Desktop blur behind the Liquid Glass material (8.5); CSS alone when unavailable.
+                // Desktop blur behind the Frosted Glass material (8.5); CSS alone when unavailable.
                 glass::attach(&w);
                 let _ = w.show();
             }
@@ -1623,8 +1928,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        cursor_in_hot, folded, glide_curve, notch_window_size, record_hot, work_insets, Screen,
-        HOT_PAD, NOTCH_W,
+        cursor_in_hot, fillet_cuts, folded, glide_curve, glide_duration_for, monitor_clip, monitor_layout_key,
+        notch_window_size, record_hot, work_insets, Screen, CLIP_PAD_PHYS, FILLET_CSS, HOT_PAD, NOTCH_W,
     };
 
     #[test]
@@ -1681,6 +1986,115 @@ mod tests {
         // Still centred at 0.5, inside the work area.
         let (x, y) = super::edge_origin(&s, "top", ww, wh, 0.5, flat_pill);
         assert_eq!((x + ww / 2, y), (1600, 0));
+    }
+
+    #[test]
+    fn a_fillet_past_the_monitor_edge_is_cut() {
+        // The left screen of the two-screen layout in the bug report: 1920 × 1200 at 125 %, with
+        // a 60 px taskbar along the bottom.
+        let s = Screen { name: Some("left".into()), x: -1920, y: 369, w: 1920, h: 1200, scale: 1.25, work: (-1920, 369, 1920, 1140) };
+        let (ww, wh, flat) = (813, 813, 196.0 * s.scale);
+        // Top-right corner and the stored 0.9994 ratio: only the right fillet crosses the edge.
+        for along in [0.9994, 1.0] {
+            let (x, y) = super::edge_origin(&s, "top", ww, wh, along, flat);
+            assert_eq!(fillet_cuts(&s, "top", x, y, ww, wh, flat, 1.0), [false, true], "top-right at {along}");
+        }
+        // Top-left corner: the left fillet crosses; the middle keeps both.
+        let (x, y) = super::edge_origin(&s, "top", ww, wh, 0.0, flat);
+        assert_eq!(fillet_cuts(&s, "top", x, y, ww, wh, flat, 1.0), [true, false]);
+        let (x, y) = super::edge_origin(&s, "top", ww, wh, 0.5, flat);
+        assert_eq!(fillet_cuts(&s, "top", x, y, ww, wh, flat, 1.0), [false, false]);
+        // A fillet ending exactly on the boundary is left out too, so its stroke cannot touch the
+        // monitor next to it.
+        let reach = FILLET_CSS * s.scale;
+        let right_pill = 2.0 * (-reach - (-532.0 + 813.0 / 2.0));
+        assert_eq!(fillet_cuts(&s, "top", -532, 369, 813, 813, right_pill, 1.0), [false, true], "right fillet touching the edge");
+        let left_pill = 2.0 * ((-1387.0 + 813.0 / 2.0) - (s.x as f64 + reach));
+        assert_eq!(fillet_cuts(&s, "top", -1387, 369, 813, 813, left_pill, 1.0), [true, false], "left fillet touching the edge");
+        // Upright edge: the top fillet crosses at the top corner, while the bottom one still fits
+        // inside the monitor above its 60 px taskbar strip.
+        let (upright_w, upright_h, upright) = (450, 813, 238.0 * s.scale);
+        let (x, y) = super::edge_origin(&s, "right", upright_w, upright_h, 0.0, upright);
+        assert_eq!(fillet_cuts(&s, "right", x, y, upright_w, upright_h, upright, 1.0), [true, false]);
+        let (x, y) = super::edge_origin(&s, "right", upright_w, upright_h, 1.0, upright);
+        assert_eq!(fillet_cuts(&s, "right", x, y, upright_w, upright_h, upright, 1.0), [false, false]);
+    }
+
+    #[test]
+    fn the_fillet_reach_matches_the_page() {
+        let page = include_str!("../ui/notch.html");
+        assert!(
+            page.contains(&format!("#pill{{--fillet:{FILLET_CSS}px}}")),
+            "notch.html's --fillet must match FILLET_CSS"
+        );
+    }
+
+    #[test]
+    fn a_monitor_clip_keeps_the_pill_off_the_next_screen() {
+        let left = Screen { name: Some("left".into()), x: -1920, y: 369, w: 1920, h: 1200, scale: 1.25, work: (-1920, 369, 1920, 1140) };
+        let right = Screen { name: Some("right".into()), x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, work: (0, 0, 1920, 1032) };
+        let all = [right.clone(), left.clone()];
+        // Top edge at the right corner: the window hangs past the seam and the clip stops 1.5 px
+        // inside the left monitor, so the pill's border cannot show on the right monitor.
+        let (ww, wh, flat) = (813, 813, 196.0 * left.scale);
+        let (x, y) = super::edge_origin(&left, "top", ww, wh, 1.0, flat);
+        let overhang = (x + ww - (left.x + left.w)) as f64;
+        assert!(overhang > 0.0, "the window hangs past the seam at {x}");
+        let clip = monitor_clip(&left, &all, x, y, ww, wh, left.scale);
+        assert!((clip[1] - (overhang + CLIP_PAD_PHYS) / left.scale).abs() < 1e-6, "right clip {clip:?}");
+        assert_eq!([clip[0], clip[2], clip[3]], [0.0; 3], "no other side faces a monitor or leaves the left one");
+        // Left edge at the left corner with a monitor on the left: the overhang there is clipped too.
+        let far_left = Screen { name: Some("far_left".into()), x: -3840, y: 369, w: 1920, h: 1200, scale: 1.25, work: (-3840, 369, 1920, 1140) };
+        let with_left = [left.clone(), right.clone(), far_left];
+        let (x, y) = super::edge_origin(&left, "top", ww, wh, 0.0, flat);
+        let clip = monitor_clip(&left, &with_left, x, y, ww, wh, left.scale);
+        let over_left = (left.x - x) as f64;
+        assert!(over_left > 0.0, "the window hangs past the left edge at {x}");
+        assert!((clip[3] - (over_left + CLIP_PAD_PHYS) / left.scale).abs() < 1e-6, "left clip {clip:?}");
+        assert_eq!(clip[1], 0.0, "the window stays well inside the right edge at this corner");
+        // Right edge resting on the seam: the window ends at the seam and never draws on the next monitor.
+        let (uw, uh, up) = (450, 813, 238.0 * left.scale);
+        let (x, y) = super::edge_origin(&left, "right", uw, uh, 0.5, up);
+        assert_eq!(monitor_clip(&left, &all, x, y, uw, uh, left.scale), [0.0; 4]);
+        // Upright top corner with a monitor above: the window hangs above and is clipped there.
+        let above = Screen { name: Some("above".into()), x: -1920, y: left.y - 1200, w: 1920, h: 1200, scale: 1.25, work: (-1920, left.y - 1200, 1920, 1140) };
+        let (x, y) = super::edge_origin(&left, "right", uw, uh, 0.0, up);
+        let clip = monitor_clip(&left, &[left.clone(), above], x, y, uw, uh, left.scale);
+        assert!((clip[0] - ((left.y - y) as f64 + CLIP_PAD_PHYS) / left.scale).abs() < 1e-6, "top clip {clip:?}");
+        // With no monitor on the other side there is nothing to clip against.
+        assert_eq!(monitor_clip(&left, &[left.clone()], x, y, uw, uh, left.scale), [0.0; 4]);
+        // A bottom monitor exists, but the 60 px taskbar strip keeps the window off its edge.
+        let below = Screen { name: Some("below".into()), x: -1920, y: left.y + left.h, w: 1920, h: 1200, scale: 1.25, work: (-1920, left.y + left.h, 1920, 1140) };
+        let stacked = [left.clone(), below];
+        let (x, y) = super::edge_origin(&left, "bottom", ww, wh, 0.5, flat);
+        let clip = monitor_clip(&left, &stacked, x, y, ww, wh, left.scale);
+        assert_eq!(clip[2], 0.0, "the taskbar strip keeps the bottom edge off the monitor below");
+    }
+
+    #[test]
+    fn a_monitor_layout_change_replaces_the_clip() {
+        let left = Screen { name: Some("left".into()), x: -1920, y: 369, w: 1920, h: 1200, scale: 1.25, work: (-1920, 369, 1920, 1140) };
+        let right = Screen { name: Some("right".into()), x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, work: (0, 0, 1920, 1032) };
+        let one = monitor_layout_key(&[left.clone()]);
+        let two = monitor_layout_key(&[left.clone(), right.clone()]);
+        assert_ne!(one, two, "a new neighbour changes the layout key");
+        assert_eq!(two, monitor_layout_key(&[right, left.clone()]), "the key ignores discovery order");
+        let scaled = Screen { scale: 1.5, ..left.clone() };
+        assert_ne!(monitor_layout_key(&[left]), monitor_layout_key(&[scaled]), "a scale change changes the key");
+    }
+
+    #[test]
+    fn the_page_and_rust_agree_on_the_fillet_and_clip_channels() {
+        let page = include_str!("../ui/notch.html");
+        let src = include_str!("main.rs");
+        for (event, command) in [("notch_fillet_cut", "get_notch_fillets"), ("notch_monitor_clip", "get_notch_monitor_clip")] {
+            assert!(page.contains(&format!("listen('{event}'")), "notch.html does not listen for {event}");
+            assert!(page.contains(&format!("invoke('{command}')")), "notch.html does not ask {command}");
+            assert!(src.contains(&format!("\"{event}\"")), "main.rs does not emit {event}");
+            assert!(src.contains(&format!("{command},")), "main.rs does not register {command}");
+        }
+        assert!(page.contains("function applyMonitorClip("), "notch.html is missing applyMonitorClip");
+        assert!(page.contains("root.style.clipPath="), "notch.html does not apply the monitor clip");
     }
 
     #[test]
@@ -1846,62 +2260,130 @@ mod tests {
         }
     }
 
-    /// The Appearance page opens as three sub-tabs with matching panels, the existing rows
-    /// moved unchanged, and labels translated in all 10 languages.
+    /// The settings sidebar has seven separate tabs, each with its own panel: Notch (default),
+    /// Material, Animations, Border, Position, Themes and General. There is no sub-tab bar, the
+    /// Notch, Material, Animations and Border tabs keep their rows in specification 8.1 order, and
+    /// every label and section name is translated in all 10 languages.
     #[test]
-    fn appearance_splits_into_three_sub_tabs() {
+    fn settings_tabs_are_separate_sidebar_pages() {
         let page = include_str!("../ui/settings.html");
-        let notch_at = page.find("id=\"pane-notch\"").expect("the Notch panel exists");
-        let position_at = page.find("id=\"pane-position\"").expect("the Position panel exists");
-        let themes_at = page.find("id=\"pane-themes\"").expect("the Themes panel exists");
-        let general_at = page.find("id=\"pane-general\"").expect("the General panel exists");
-        assert!(notch_at < position_at && position_at < themes_at && themes_at < general_at);
-        for (id, label) in [("notch", "Notch"), ("position", "Position"), ("themes", "Themes")] {
-            let tab = format!("id=\"subtab-{id}\"");
-            let start = page.find(&tab).unwrap_or_else(|| panic!("missing sub-tab {id}"));
-            let close = page[start..].find('>').map(|i| start + i).expect("the sub-tab button closes");
-            let tag = &page[start..close];
-            assert!(tag.contains("role=\"tab\""), "{id} sub-tab has no tab role");
-            assert!(tag.contains(&format!("aria-controls=\"pane-{id}\"")), "{id} sub-tab controls the wrong panel");
-            assert!(tag.contains(&format!("data-i18n=\"{label}\"")), "{id} sub-tab label is not translated");
-            let panel_start = page.find(&format!("id=\"pane-{id}\"")).unwrap();
+        let side_at = page.find("id=\"side\"").expect("the sidebar exists");
+        let side_end = page[side_at..].find("</nav>").map(|i| side_at + i).expect("the sidebar closes");
+        let side = &page[side_at..side_end];
+        let tabs = [
+            ("notch", "Notch"),
+            ("material", "Material"),
+            ("animations", "Animations"),
+            ("border", "Border"),
+            ("position", "Position"),
+            ("themes", "Themes"),
+            ("general", "General"),
+        ];
+        let (mut tab_at, mut panel_at) = (0, 0);
+        for (id, label) in tabs {
+            let marker = format!("id=\"tab-{id}\"");
+            let at = side.find(&marker).unwrap_or_else(|| panic!("missing sidebar tab {id}"));
+            assert!(at > tab_at, "{id} tab is out of order in the sidebar");
+            tab_at = at;
+            let close = side[at..].find("</button>").map(|i| at + i).expect("the tab button closes");
+            let button = &side[at..close];
+            assert!(button.contains("role=\"tab\""), "{id} tab has no tab role");
+            assert!(button.contains(&format!("aria-controls=\"pane-{id}\"")), "{id} tab controls the wrong panel");
+            assert!(button.contains(&format!("data-i18n=\"{label}\"")), "{id} tab label is not translated");
+            let panel_start = page.find(&format!("id=\"pane-{id}\"")).unwrap_or_else(|| panic!("missing panel {id}"));
+            assert!(panel_start > panel_at, "{id} panel is out of order");
+            panel_at = panel_start;
             let close = page[panel_start..].find('>').map(|i| panel_start + i).expect("the panel tag closes");
             let panel = &page[panel_start..close];
             assert!(panel.contains("role=\"tabpanel\""), "{id} panel has no tabpanel role");
-            assert!(panel.contains(&format!("aria-labelledby=\"subtab-{id}\"")), "{id} panel is not labelled by its tab");
+            assert!(panel.contains(&format!("aria-labelledby=\"tab-{id}\"")), "{id} panel is not labelled by its tab");
+            assert!(panel.contains("hidden"), "{id} panel is shown before the tab script runs");
         }
-        let notch = &page[notch_at..position_at];
-        let position = &page[position_at..themes_at];
-        let themes = &page[themes_at..general_at];
-        for row in [
-            "seg-show", "seg-details", "seg-tab", "sw-fullscreen", "sw-adaptive", "seg-size",
-            "select-antialias-border", "select-antialias-internal", "range-border",
-            "range-border-opacity", "picker-border-color", "cap-border-settings",
+        for needle in [
+            "const TABS = [...document.querySelectorAll('#side [role=\"tab\"]')].map(b => b.id.slice(4));",
+            "function showTab(id, moveFocus){",
+            "document.getElementById('title').textContent = tabLabel(id);",
         ] {
-            assert!(notch.contains(&format!("id=\"{row}\"")), "the Notch sub-tab is missing {row}");
-        }
-        for row in ["seg-edge", "row-screen", "btn-recentre"] {
-            assert!(position.contains(&format!("id=\"{row}\"")), "the Position sub-tab is missing {row}");
-        }
-        for row in ["seg-theme", "cap-theme"] {
-            assert!(themes.contains(&format!("id=\"{row}\"")), "the Themes sub-tab is missing {row}");
-        }
-        assert!(!notch.contains("id=\"seg-theme\""), "the Theme row moved to the Themes sub-tab");
-        for needle in ["id=\"seg-appearance\"", "function showSub", "showSub('notch')"] {
             assert!(page.contains(needle), "settings.html is missing {needle:?}");
         }
+        for old in [
+            "pane-appearance", "tab-appearance", "seg-appearance", "subtab",
+            "SUBTABS", "showSub", "TITLES", "Appearance sections",
+        ] {
+            assert!(!page.contains(old), "settings.html keeps the removed sub-tab code {old:?}");
+        }
+        let from = page.find("id=\"pane-notch\"").expect("the Notch panel exists");
+        let to = page.find("id=\"pane-position\"").expect("the Position panel exists");
+        let panels = &page[from..to];
+        let marks = [
+            "data-i18n=\"Behavior\"",
+            "id=\"seg-show\"",
+            "id=\"seg-details\"",
+            "id=\"seg-tab\"",
+            "id=\"sw-fullscreen\"",
+            "id=\"sw-adaptive\"",
+            "data-i18n=\"Size and opacity\"",
+            "id=\"seg-size\"",
+            "id=\"range-opacity-folded\"",
+            "id=\"range-opacity-unfolded\"",
+            "data-i18n=\"Material\"",
+            "id=\"seg-material\"",
+            "data-i18n=\"Animations\"",
+            "id=\"sw-animations\"",
+            "id=\"seg-anim-style\"",
+            "id=\"range-anim-duration\"",
+            "id=\"range-anim-intensity\"",
+            "id=\"btn-anim-reset\"",
+            "id=\"sw-anim-open_close\"",
+            "id=\"sw-anim-card\"",
+            "id=\"sw-anim-tabs\"",
+            "id=\"sw-anim-rings\"",
+            "id=\"sw-anim-alert\"",
+            "data-i18n=\"Border\"",
+            "id=\"range-border\"",
+            "id=\"sw-border-custom\"",
+            "id=\"row-border-opacity\"",
+            "id=\"row-border-color\"",
+            "id=\"cap-border-settings\"",
+            "data-i18n=\"Antialiasing\"",
+            "id=\"select-antialias-border\"",
+            "id=\"select-antialias-internal\"",
+        ];
+        let mut at = 0;
+        for mark in marks {
+            let found = panels[at..].find(mark).unwrap_or_else(|| panic!("{mark} is missing or out of order in the Notch, Material, Animations and Border tabs"));
+            at += found + mark.len();
+        }
+        // Behavior, Size and opacity, Border, Antialiasing: the Material and Animations tabs carry
+        // their titles in the sidebar, so they need no repeated heading inside the panel.
+        assert_eq!(panels.matches("class=\"sec\"").count(), 4, "four section headings across the Notch, Material, Animations and Border tabs");
         let line = page
             .lines()
             .find(|l| l.starts_with("const I18N="))
             .expect("settings.html carries its translation table on one line");
-        let json = line.trim_start_matches("const I18N=").trim_end_matches(';');
-        let tables: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(json).expect("the translation table is valid JSON");
-        assert_eq!(tables.len(), 10, "the translation table covers the 10 languages");
-        for (lang, table) in &tables {
-            for key in ["Notch", "Position", "Themes", "Appearance sections"] {
+        let base: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(line.trim_start_matches("const I18N=").trim_end_matches(';'))
+                .expect("the translation table is valid JSON");
+        assert_eq!(base.len(), 10, "the translation table covers the 10 languages");
+        let more_line = page
+            .lines()
+            .find(|l| l.starts_with("const I18N_MORE="))
+            .expect("settings.html carries its extra translation table on one line");
+        let more: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(more_line.trim_start_matches("const I18N_MORE=").trim_end_matches(';'))
+                .expect("the extra translation table is valid JSON");
+        for lang in ["en", "fr", "pt-BR", "es", "zh", "zh-Hant", "ja", "ko", "ru", "uk"] {
+            let base_table = base.get(lang).unwrap_or_else(|| panic!("{lang} has no base translations"));
+            let more_table = more.get(lang).unwrap_or_else(|| panic!("{lang} has no extra translations"));
+            for key in ["Notch", "Material", "Animations", "Border", "Position", "Themes", "General"] {
+                let translated = [base_table, more_table].iter().any(|table| {
+                    table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty())
+                });
+                assert!(translated, "{lang} is missing the translation of {key:?}");
+            }
+            for key in ["Behavior", "Size and opacity", "Antialiasing"] {
                 assert!(
-                    table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
+                    more_table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
                     "{lang} is missing the translation of {key:?}"
                 );
             }
@@ -2002,10 +2484,12 @@ mod tests {
             "if(preview){ scheduleFold(); return; }",
             "listen('settings_preview'",
             "invoke('get_settings_preview').then(on=>{ if(on===true) applySettingsPreview(true); })",
-            "function pillFilletRect()",
-            "rects.push(hotOf(pillFilletRect()));",
-            "if(inRect(x,y,pillFilletRect(),4))return true;",
-            "if(!inRect(e.clientX,e.clientY,p,4)&&!inRect(e.clientX,e.clientY,pillFilletRect(),4))return;",
+            "function applyFilletCut(v)",
+            "function pillFilletRects()",
+            "for(const fr of pillFilletRects()) rects.push(hotOf(fr));",
+            "function inFillet(x,y,pad){ return pillFilletRects().some(r=>inRect(x,y,r,pad)); }",
+            "if(inFillet(x,y,4))return true;",
+            "if(!inRect(e.clientX,e.clientY,p,4)&&!inFillet(e.clientX,e.clientY,4))return;",
             "document.addEventListener('mousedown',e=>{",
         ] {
             assert!(notch.contains(needle), "notch.html is missing {needle:?}");
@@ -2497,7 +2981,7 @@ mod tests {
             "val-opacity-unfolded", "cap-pill-opacity", "seg-material", "cap-material",
             "sw-border-custom", "row-border-opacity", "row-border-color",
         ] {
-            assert!(notch.contains(&format!("id=\"{id}\"")), "the Notch sub-tab is missing {id}");
+            assert!(notch.contains(&format!("id=\"{id}\"")), "the Notch, Material, Animations and Border tabs are missing {id}");
         }
         for needle in [
             "invoke('set_pill_opacity'",
@@ -2535,7 +3019,7 @@ mod tests {
             let hex = line.split("--dialog:#").nth(1).unwrap().trim_end_matches(';').trim();
             assert!(hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()), "--dialog must be opaque #rrggbb, got {hex:?}");
         }
-        assert!(page.contains("#toast{position:fixed;right:calc(18px + var(--win-gap));bottom:calc(14px + var(--win-gap));background:var(--dialog)"), "the toast must be opaque and sit inside the card");
+        assert!(page.contains("#toast{margin-left:auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--dialog)"), "the toast must be opaque and sit in the header, clear of the card's controls");
 
         let line = page
             .lines()
@@ -2551,8 +3035,8 @@ mod tests {
             "Below 50 %, the pill can become hard to read.",
             "Material",
             "Standard",
-            "Liquid Glass",
-            "Standard draws the theme's solid surfaces. Liquid Glass draws translucent glass with a sheen and soft shadows.",
+            "Frosted Glass",
+            "Standard draws the theme's solid surfaces. Frosted Glass draws translucent glass with a sheen and soft shadows.",
             "Custom border",
             "The border follows the theme. Turn on Custom border to choose a colour and opacity.",
             "Adaptive pill is paused: it needs the Default theme.",
@@ -2603,10 +3087,13 @@ mod tests {
         ] {
             assert!(notch.contains(needle), "notch.html is missing {needle:?}");
         }
-        assert!(!notch.contains("backdrop-filter"), "Liquid Glass must not use backdrop-filter (8.5)");
+        assert!(!notch.contains("backdrop-filter"), "Frosted Glass must not use backdrop-filter (8.5)");
         // The fills are computed (rgba), never an opacity on the whole pill: text stays crisp.
         assert!(notch.contains("root.setProperty('--surf-open',hexToRgba("), "surface fills must be computed rgba colours");
-        assert!(!notch.contains("#pill{opacity"), "opacity applies to surfaces, not to the whole pill");
+        // The pill opacity setting fades surfaces, never the whole pill (text stays crisp). The only
+        // whole-pill opacity is the 8.7 open_close Fade motion, which fades the pill as it folds.
+        let without_fade = notch.replace("body[data-open-style=\"fade\"].folded #pill{opacity:0}", "");
+        assert!(!without_fade.contains("#pill{opacity"), "opacity applies to surfaces, not to the whole pill");
         // Only the pill, fillets, folded pill, card and tail use the computed fills; the orb and the
         // grip keep their opaque --background token, and adaptive keeps its own opaque override.
         for (idx, line) in notch.lines().enumerate() {
@@ -2621,7 +3108,7 @@ mod tests {
         assert!(notch.contains("var(--background)"), "the orb, grip and adaptive pill keep --background");
     }
 
-    /// Real Liquid Glass (8.5): the Windows compositor blurs the desktop behind the pill, its
+    /// Real Frosted Glass (8.5): the Windows compositor blurs the desktop behind the pill, its
     /// fillets, the card and the tail, clipped to their exact shapes; the page measures and sends
     /// them, including every frame of the fold; the CSS layers sit on top.
     #[test]
@@ -2665,62 +3152,6 @@ mod tests {
         assert!(!notch.contains("backdrop-filter"), "the desktop blur is native, never backdrop-filter (8.5)");
         // The contour drop shadow follows the contour shape, not the HTML box of the pill.
         assert!(notch.contains("rgba(var(--glass-shine-rgb),calc(.55 * var(--glass-k)))"), "glass rim uses the shine colour at the active opacity");
-    }
-
-    /// Appearance > Notch is grouped in the order of specification 8.1: behavior, size and
-    /// opacity, material, border, antialiasing; the section names exist in all ten languages.
-    #[test]
-    fn the_notch_settings_are_grouped_in_specification_order() {
-        let page = include_str!("../ui/settings.html");
-        let from = page.find("id=\"pane-notch\"").expect("the Notch panel exists");
-        let to = page.find("id=\"pane-position\"").expect("the Position panel exists");
-        let notch = &page[from..to];
-        let marks = [
-            "data-i18n=\"Behavior\"",
-            "id=\"seg-show\"",
-            "id=\"seg-details\"",
-            "id=\"seg-tab\"",
-            "id=\"sw-fullscreen\"",
-            "id=\"sw-adaptive\"",
-            "data-i18n=\"Size and opacity\"",
-            "id=\"seg-size\"",
-            "id=\"range-opacity-folded\"",
-            "id=\"range-opacity-unfolded\"",
-            "data-i18n=\"Material\"",
-            "id=\"seg-material\"",
-            "data-i18n=\"Border\"",
-            "id=\"range-border\"",
-            "id=\"sw-border-custom\"",
-            "id=\"row-border-opacity\"",
-            "id=\"row-border-color\"",
-            "id=\"cap-border-settings\"",
-            "data-i18n=\"Antialiasing\"",
-            "id=\"select-antialias-border\"",
-            "id=\"select-antialias-internal\"",
-        ];
-        let mut at = 0;
-        for mark in marks {
-            let found = notch[at..].find(mark).unwrap_or_else(|| panic!("{mark} is missing or out of order in the Notch panel"));
-            at += found + mark.len();
-        }
-        assert_eq!(notch.matches("class=\"sec\"").count(), 5, "five section headings in the Notch panel");
-
-        let line = page
-            .lines()
-            .find(|l| l.starts_with("const I18N_MORE="))
-            .expect("settings.html carries its extra translation table on one line");
-        let tables: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(line.trim_start_matches("const I18N_MORE=").trim_end_matches(';'))
-                .expect("the extra translation table is valid JSON");
-        for lang in ["en", "fr", "pt-BR", "es", "zh", "zh-Hant", "ja", "ko", "ru", "uk"] {
-            let table = tables.get(lang).unwrap_or_else(|| panic!("{lang} has no extra translations"));
-            for key in ["Behavior", "Size and opacity", "Antialiasing"] {
-                assert!(
-                    table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
-                    "{lang} is missing the translation of {key:?}"
-                );
-            }
-        }
     }
 
     /// The 0.2.0 follow-ups are wired through every layer: pill width/height, the cursor glint
@@ -2900,7 +3331,7 @@ mod tests {
             "#body::-webkit-scrollbar,#side::-webkit-scrollbar,.modal::-webkit-scrollbar{width:10px;height:10px}",
             "#body::-webkit-scrollbar-button,#side::-webkit-scrollbar-button,.modal::-webkit-scrollbar-button{display:none;width:0;height:0}",
             ".modal-backdrop{position:absolute;inset:0;",
-            "#toast{position:fixed;right:calc(18px + var(--win-gap));bottom:calc(14px + var(--win-gap));background:var(--dialog)",
+            "#toast{margin-left:auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--dialog)",
             "document.addEventListener('contextmenu', e => e.preventDefault());",
             "document.addEventListener('keydown', e => {",
             "const g = Math.round((parseFloat(cs.getPropertyValue('--win-gap')) || 14) * dpr);",
@@ -2957,5 +3388,197 @@ mod tests {
         assert!(record_hot(vec![], false, false, None), "opening is the transition that needs a push");
         assert!(!folded());
         assert!(!record_hot(vec![], false, false, None), "already open");
+    }
+
+    /// 8.7: animations are wired through Rust, Settings, the notch page and all 10 languages.
+    #[test]
+    fn animations_are_configurable_globally_and_per_event() {
+        let src = include_str!("main.rs");
+        for needle in [
+            "get_animations,",
+            "set_animations,",
+            "reset_animations,",
+            "fn get_animations(",
+            "fn set_animations(",
+            "fn reset_animations(",
+            "app.emit(\"animations\"",
+            "pub struct AnimSettings {",
+        ] {
+            assert!(src.contains(needle), "main.rs is missing {needle:?}");
+        }
+        let cfg = include_str!("config.rs");
+        for needle in [
+            "pub animations: bool,",
+            "pub anim_style: String,",
+            "pub anim_duration: f64,",
+            "pub anim_intensity: f64,",
+            "pub anim_events: BTreeMap<String, AnimEvent>,",
+            "pub fn clamp_anim_duration(",
+            "pub fn clamp_anim_intensity(",
+            "pub fn anim_style_or_default(",
+            "pub fn normalize_anim_events(",
+            "fn deserialize_anim_events<",
+            "pub const ANIM_EVENTS: [&str; 5] = [\"open_close\", \"card\", \"tabs\", \"rings\", \"alert\"];",
+        ] {
+            assert!(cfg.contains(needle), "config.rs is missing {needle:?}");
+        }
+
+        let page = include_str!("../ui/settings.html");
+        for id in [
+            "sw-animations", "cap-animations", "cap-anim-reduced", "seg-anim-style",
+            "range-anim-duration", "val-anim-duration", "range-anim-intensity", "val-anim-intensity",
+            "cap-anim-style", "cap-anim-intensity", "btn-anim-reset", "cap-anim-events",
+            "sw-anim-open_close", "anim-controls-open_close", "seg-anim-open_close",
+            "sw-anim-card", "anim-controls-card", "sw-anim-tabs", "anim-controls-tabs",
+            "sw-anim-rings", "anim-controls-rings", "sw-anim-alert", "anim-controls-alert",
+        ] {
+            assert!(page.contains(&format!("id=\"{id}\"")), "settings.html is missing {id}");
+        }
+        for needle in [
+            "invoke('set_animations', { settings: animPayload() })",
+            "invoke('reset_animations')",
+            "call('get_animations'",
+            "listen('animations'",
+            "function renderAnimations()",
+            "function readAnimState(v)",
+            "prefers-reduced-motion: reduce",
+            "systemReduced",
+            "const ANIM_EVENTS = [",
+            "ANIM_REDUCED_WHY",
+            "id=\"anim-controls-rings\" hidden>",
+        ] {
+            assert!(page.contains(needle), "settings.html is missing {needle:?}");
+        }
+        // Rings has a Custom switch and duration only; the style and intensity controls are omitted.
+        let rings_start = page.find("data-anim-event=\"rings\"").expect("the rings event block exists");
+        let rings_tail = &page[rings_start..];
+        let rings_end = rings_start + rings_tail.find("data-anim-event=\"alert\"").expect("the alert block follows rings");
+        let rings = &page[rings_start..rings_end];
+        assert!(rings.contains("id=\"sw-anim-rings\""), "rings has its Custom switch");
+        assert!(rings.contains("id=\"range-anim-rings-duration\""), "rings has its duration slider");
+        assert!(!rings.contains("seg-anim-rings"), "rings hides the style control");
+        assert!(!rings.contains("range-anim-rings-intensity"), "rings hides the intensity control");
+
+        // All animation strings exist in all 10 language maps.
+        let line = page
+            .lines()
+            .find(|l| l.starts_with("const I18N_MORE="))
+            .expect("settings.html carries its extra translation table on one line");
+        let tables: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(line.trim_start_matches("const I18N_MORE=").trim_end_matches(';'))
+                .expect("the extra translation table is valid JSON");
+        let base_line = page
+            .lines()
+            .find(|l| l.starts_with("const I18N="))
+            .expect("settings.html carries its base translation table on one line");
+        let base: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(base_line.trim_start_matches("const I18N=").trim_end_matches(';'))
+                .expect("the base translation table is valid JSON");
+        let keys = [
+            "Animations", "Style", "Duration", "Intensity", "Reset animations", "Fade", "Slide",
+            "Bubble", "Soft", "Custom", "Per-event overrides", "Tab switch", "Ring values",
+            "Threshold alert",
+            "Sets the style, duration and intensity for every event. Off makes every change instant.",
+            "Windows has Reduce animations turned on, so all animations are off. Your choices are kept and apply again when Windows turns it back on.",
+            "Fade changes opacity. Slide moves the element into place. Bubble adds a soft bounce. Soft fades and slides together.",
+            "Sets how far Slide moves and how much Bubble bounces.",
+            "Off follows the global values. On lets this event use its own style, duration and intensity; Ring values only use the duration.",
+        ];
+        for lang in ["en", "fr", "pt-BR", "es", "zh", "zh-Hant", "ja", "ko", "ru", "uk"] {
+            let table = tables.get(lang).unwrap_or_else(|| panic!("{lang} has no extra translations"));
+            for key in keys {
+                assert!(
+                    table.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
+                    "{lang} is missing the translation of {key:?}"
+                );
+            }
+        }
+        // Every static data-i18n key of the animations section exists in all 10 languages.
+        let notch_at = page.find("id=\"pane-notch\"").unwrap();
+        let position_at = page.find("id=\"pane-position\"").unwrap();
+        let appearance_panes = &page[notch_at..position_at];
+        let anim_at = appearance_panes.find("data-i18n=\"Animations\"").unwrap();
+        let border_at = appearance_panes[anim_at..].find("data-i18n=\"Border\"").unwrap() + anim_at;
+        let mut rest = &appearance_panes[anim_at..border_at];
+        while let Some(pos) = rest.find("data-i18n=\"") {
+            rest = &rest[pos + 11..];
+            let end = rest.find('"').unwrap();
+            let key = &rest[..end];
+            for lang in ["en", "fr", "pt-BR", "es", "zh", "zh-Hant", "ja", "ko", "ru", "uk"] {
+                let in_more = tables.get(lang).and_then(|t| t.get(key)).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty());
+                let in_base = base.get(lang).and_then(|t| t.get(key)).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty());
+                assert!(in_more || in_base, "{lang} is missing the translation of static key {key:?}");
+            }
+        }
+
+        let notch = include_str!("../ui/notch.html");
+        for needle in [
+            "let motion={enabled:true,style:'soft',duration:300,intensity:0.55,events:{}};",
+            "function sanitizeMotion(v)",
+            "function motionOn(){ return motion.enabled && !systemReduced; }",
+            "function eventMotion(event)",
+            "function applyMotion(v)",
+            "function edgeVector()",
+            "function stopTransientMotions()",
+            "function glassFoldTo(f)",
+            "function animateTabIn()",
+            "function animateTabResize(before)",
+            "function stopTabResize(snap)",
+            "id=\"cells\"",
+            "function renderRing()",
+            "function ringTick(now)",
+            "function stopRingAnimations(snap)",
+            "function pulseRing(id)",
+            "function cardOpen(){ return card.classList.contains('show')&&!cardClosing; }",
+            "function showCard()",
+            "function hideCard(immediate)",
+            "const CARD_EXIT_FACTOR=0.6;",
+            "listen('animations',e=>applyMotion(e.payload))",
+            "invoke('get_animations').then(applyMotion)",
+            "prefers-reduced-motion: reduce",
+            "body.motion-off",
+            "--m-open-dur",
+            "--m-open-dist",
+            "--m-open-overshoot",
+            "--m-open-stagger",
+            "data-open-style",
+            "body[data-open-style=\"slide\"] .cell",
+            r#"cubic-bezier(.34,${(1+0.73*tm.intensity).toFixed(3)},.64,1)"#,
+            r#"cubic-bezier(.34,${(1+1.02*cm.intensity).toFixed(3)},.64,1)"#,
+            r#"@keyframes mOpenBubble{0%{scale:.84}60%{scale:calc(1 + var(--m-open-overshoot,.044))}100%{scale:1}}"#,
+            "ringAnims",
+            "ringStates",
+            "SEVERITY_RANK",
+            "const still=()=>!motionOn();",
+            "if(!motionOn()) return;",
+            "body[data-open-style=\"fade\"].folded #pill{opacity:0}",
+            "body[data-open-style=\"bubble\"].folded #rest{animation:mOpenBubble",
+        ] {
+            assert!(notch.contains(needle), "notch.html is missing {needle:?}");
+        }
+        // Ring interpolation is gated to the visible tab and the open notch; alerts only on increase.
+        for needle in [
+            "if(prev&&!missing&&rm.on&&rm.duration>0&&!folded){",
+            "if(prev&&prev.severity&&(SEVERITY_RANK[s.severity]||0)>(SEVERITY_RANK[prev.severity]||0)) pulseRing(s.id);",
+            "stopRingAnimations(true); stopTransientMotions();",
+            "if(active) runRing();",
+        ] {
+            assert!(notch.contains(needle), "notch.html is missing {needle:?}");
+        }
+    }
+
+    #[test]
+    fn notch_glide_follows_animations_and_open_close_duration() {
+        let mut cfg = crate::config::Config::default();
+        assert_eq!(glide_duration_for(&cfg), Some(300.0));
+        cfg.anim_duration = 450.0;
+        assert_eq!(glide_duration_for(&cfg), Some(450.0));
+        cfg.anim_events.insert(
+            "open_close".into(),
+            crate::config::AnimEvent { style: None, duration: Some(520.0), intensity: None },
+        );
+        assert_eq!(glide_duration_for(&cfg), Some(520.0));
+        cfg.animations = false;
+        assert_eq!(glide_duration_for(&cfg), None);
     }
 }

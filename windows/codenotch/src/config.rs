@@ -5,6 +5,17 @@ use std::path::PathBuf;
 /// The notch sizes, as multiples of the designed size: Small, Medium, Large.
 pub const SIZES: [f64; 3] = [0.8, 1.0, 1.25];
 
+/// One per-event animation override (8.7). Absent fields follow the global values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AnimEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f64>,
+}
+
 /// The nearest of `SIZES`, so an old or hand-edited value lands on a size that exists.
 pub fn snap_scale(scale: f64) -> f64 {
     if !scale.is_finite() || scale < 0.9 {
@@ -92,7 +103,7 @@ pub struct Config {
     /// Open pill and card surface opacity (8.4): 0.0–1.0, whole percentages rounded to 0.01.
     #[serde(default = "default_pill_opacity")]
     pub pill_opacity_unfolded: f64,
-    /// "standard" (the theme's solid surfaces) or "glass" (Liquid Glass, 8.5).
+    /// "standard" (the theme's solid surfaces) or "glass" (Frosted Glass, 8.5).
     #[serde(default = "default_material")]
     pub material: String,
     /// true = the theme's `border` and `border_rest` tokens outline the pill; false = custom border.
@@ -104,9 +115,24 @@ pub struct Config {
     /// Pill height on screen (8.1): 0.60–1.40 in steps of 0.05, 1.0 = the designed height.
     #[serde(default = "default_pill_dim")]
     pub pill_height: f64,
-    /// true = Liquid Glass draws the soft glint that follows the pointer (8.5).
+    /// true = Frosted Glass draws the soft glint that follows the pointer (8.5).
     #[serde(default = "yes")]
     pub glass_glint: bool,
+    /// Global animation switch (8.7): false makes every motion instantaneous.
+    #[serde(default = "default_animations")]
+    pub animations: bool,
+    /// "fade" | "slide" | "bubble" | "soft".
+    #[serde(default = "default_anim_style")]
+    pub anim_style: String,
+    /// Animation duration in ms, 100–600.
+    #[serde(default = "default_anim_duration")]
+    pub anim_duration: f64,
+    /// Travel distance of Slide and overshoot of Bubble, 0.0–1.0.
+    #[serde(default = "default_anim_intensity")]
+    pub anim_intensity: f64,
+    /// Per-event overrides: event key → { style, duration, intensity }; absent follows the global values.
+    #[serde(default, deserialize_with = "deserialize_anim_events")]
+    pub anim_events: BTreeMap<String, AnimEvent>,
 }
 
 fn default_notch_y() -> f64 {
@@ -292,6 +318,101 @@ pub fn material_or_default(value: &str) -> String {
     }
 }
 
+pub fn default_animations() -> bool {
+    true
+}
+pub const ANIM_STYLES: [&str; 4] = ["fade", "slide", "bubble", "soft"];
+pub const ANIM_EVENTS: [&str; 5] = ["open_close", "card", "tabs", "rings", "alert"];
+pub fn default_anim_style() -> String {
+    "soft".into()
+}
+pub fn anim_style_or_default(value: &str) -> String {
+    if ANIM_STYLES.contains(&value) {
+        value.to_string()
+    } else {
+        default_anim_style()
+    }
+}
+pub fn default_anim_duration() -> f64 {
+    300.0
+}
+/// Milliseconds, 100–600, whole values; an unreadable value is the 300 ms default.
+pub fn clamp_anim_duration(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(100.0, 600.0).round()
+    } else {
+        default_anim_duration()
+    }
+}
+pub fn default_anim_intensity() -> f64 {
+    0.55
+}
+/// 0.0–1.0 in whole percentages; an unreadable value is the 55 % default.
+pub fn clamp_anim_intensity(value: f64) -> f64 {
+    if value.is_finite() {
+        (value.clamp(0.0, 1.0) * 100.0).round() / 100.0
+    } else {
+        default_anim_intensity()
+    }
+}
+/// Keeps only the five known events, with each value in range. Rings use duration alone.
+pub fn normalize_anim_events(events: &BTreeMap<String, AnimEvent>) -> BTreeMap<String, AnimEvent> {
+    let mut out = BTreeMap::new();
+    for (key, ev) in events {
+        if !ANIM_EVENTS.contains(&key.as_str()) {
+            continue;
+        }
+        let mut clean = AnimEvent::default();
+        if key != "rings" {
+            if let Some(style) = &ev.style {
+                clean.style = Some(anim_style_or_default(style));
+            }
+            if let Some(intensity) = ev.intensity {
+                clean.intensity = Some(clamp_anim_intensity(intensity));
+            }
+        }
+        if let Some(duration) = ev.duration {
+            clean.duration = Some(clamp_anim_duration(duration));
+        }
+        if key == "rings" && clean.duration.is_none() {
+            continue;
+        }
+        if clean.style.is_some() || clean.duration.is_some() || clean.intensity.is_some() {
+            out.insert(key.clone(), clean);
+        }
+    }
+    out
+}
+/// A malformed entry must not discard the user's other settings: read the map leniently and
+/// keep only well-formed values for the known events.
+fn deserialize_anim_events<'de, D>(deserializer: D) -> Result<BTreeMap<String, AnimEvent>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer).unwrap_or(serde_json::Value::Null);
+    let mut raw = BTreeMap::new();
+    if let Some(obj) = value.as_object() {
+        for (key, entry) in obj {
+            if !ANIM_EVENTS.contains(&key.as_str()) {
+                continue;
+            }
+            let Some(o) = entry.as_object() else { continue };
+            let mut ev = AnimEvent::default();
+            if let Some(style) = o.get("style").and_then(|v| v.as_str()) {
+                ev.style = Some(style.to_string());
+            }
+            if let Some(duration) = o.get("duration").and_then(|v| v.as_f64()) {
+                ev.duration = Some(duration);
+            }
+            if let Some(intensity) = o.get("intensity").and_then(|v| v.as_f64()) {
+                ev.intensity = Some(intensity);
+            }
+            raw.insert(key.clone(), ev);
+        }
+    }
+    Ok(normalize_anim_events(&raw))
+}
+
 /// Border migration (8.8): a config saved before `border_follow_theme` existed follows the theme
 /// border when its saved border is the factory default (#ffffff in any case, opacity 0.15 within
 /// 0.005); any other saved border stays as a custom border. A config that already carries the
@@ -350,6 +471,11 @@ impl Default for Config {
             pill_width: default_pill_dim(),
             pill_height: default_pill_dim(),
             glass_glint: true,
+            animations: default_animations(),
+            anim_style: default_anim_style(),
+            anim_duration: default_anim_duration(),
+            anim_intensity: default_anim_intensity(),
+            anim_events: BTreeMap::new(),
         }
     }
 }
@@ -433,6 +559,10 @@ pub fn load() -> Config {
     cfg.material = material_or_default(&cfg.material);
     cfg.pill_width = clamp_pill_dim(cfg.pill_width);
     cfg.pill_height = clamp_pill_dim(cfg.pill_height);
+    cfg.anim_style = anim_style_or_default(&cfg.anim_style);
+    cfg.anim_duration = clamp_anim_duration(cfg.anim_duration);
+    cfg.anim_intensity = clamp_anim_intensity(cfg.anim_intensity);
+    cfg.anim_events = normalize_anim_events(&cfg.anim_events);
     cfg
 }
 
@@ -475,10 +605,11 @@ pub(crate) fn write_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::
 #[cfg(test)]
 mod tests {
     use super::{
-        antialias_border_or_default, antialias_internal_or_default, carry_shared_position,
-        clamp_pill_dim, clamp_pill_opacity, edge_or_default, keep_open_on_upgrade, material_or_default,
-        migrate_border_follow_theme, snap_scale, theme_id_or_default, theme_or_system, without_bom,
-        Config,
+        anim_style_or_default, antialias_border_or_default, antialias_internal_or_default,
+        carry_shared_position, clamp_anim_duration, clamp_anim_intensity, clamp_pill_dim,
+        clamp_pill_opacity, edge_or_default, keep_open_on_upgrade, material_or_default,
+        migrate_border_follow_theme, normalize_anim_events, snap_scale, theme_id_or_default,
+        theme_or_system, without_bom, AnimEvent, Config,
     };
 
     #[test]
@@ -781,5 +912,116 @@ mod tests {
         let mut odd = Config { border_follow_theme: false, ..Default::default() };
         migrate_border_follow_theme(&mut odd, Some("[]"));
         assert!(odd.border_follow_theme);
+    }
+
+    #[test]
+    fn animations_default_to_soft_300_ms_55_percent_and_an_old_config_gets_them() {
+        let def = Config::default();
+        assert!(def.animations, "animations are on by default");
+        assert_eq!(def.anim_style, "soft");
+        assert_eq!(def.anim_duration, 300.0);
+        assert_eq!(def.anim_intensity, 0.55);
+        assert!(def.anim_events.is_empty(), "no per-event override by default");
+        let old: Config = serde_json::from_str(r#"{"notch_visible":true}"#).unwrap();
+        assert!(old.animations);
+        assert_eq!(old.anim_style, "soft");
+        assert_eq!(old.anim_duration, 300.0);
+        assert_eq!(old.anim_intensity, 0.55);
+        assert!(old.anim_events.is_empty());
+
+        // Only the four style names are kept; anything else is Soft.
+        for style in ["fade", "slide", "bubble", "soft"] {
+            assert_eq!(anim_style_or_default(style), style);
+        }
+        for bad in ["Fade", "bouncy", "", " "] {
+            assert_eq!(anim_style_or_default(bad), "soft");
+        }
+        // Duration: 100–600 ms, whole milliseconds, non-finite to 300.
+        assert_eq!(clamp_anim_duration(50.0), 100.0);
+        assert_eq!(clamp_anim_duration(100.0), 100.0);
+        assert_eq!(clamp_anim_duration(299.6), 300.0);
+        assert_eq!(clamp_anim_duration(600.0), 600.0);
+        assert_eq!(clamp_anim_duration(900.0), 600.0);
+        assert_eq!(clamp_anim_duration(f64::NAN), 300.0);
+        assert_eq!(clamp_anim_duration(f64::INFINITY), 300.0);
+        // Intensity: 0–100 %, whole percentages, non-finite to 0.55.
+        assert_eq!(clamp_anim_intensity(-1.0), 0.0);
+        assert_eq!(clamp_anim_intensity(0.554), 0.55);
+        assert_eq!(clamp_anim_intensity(0.556), 0.56);
+        assert_eq!(clamp_anim_intensity(2.0), 1.0);
+        assert_eq!(clamp_anim_intensity(f64::NAN), 0.55);
+    }
+
+    #[test]
+    fn animation_events_are_validated_and_a_malformed_map_keeps_the_rest_of_the_config() {
+        let raw = r##"{
+            "notch_visible": false,
+            "anim_style": "Bouncy",
+            "anim_duration": 9999,
+            "anim_intensity": -3,
+            "anim_events": {
+                "open_close": { "style": "bubble", "duration": 10, "intensity": 2.0 },
+                "card": { "style": "wobble", "duration": 450.4, "intensity": 0.333 },
+                "rings": { "style": "fade", "duration": 600, "intensity": 0.1 },
+                "alert": { "duration": "slow" },
+                "nope": { "style": "fade", "duration": 200 },
+                "tabs": "loud"
+            }
+        }"##;
+        let stored: Config = serde_json::from_str(raw).expect("a config with odd animation values still parses");
+        assert!(!stored.notch_visible, "the rest of the config survives");
+
+        let mut cfg = stored.clone();
+        cfg.anim_style = anim_style_or_default(&cfg.anim_style);
+        cfg.anim_duration = clamp_anim_duration(cfg.anim_duration);
+        cfg.anim_intensity = clamp_anim_intensity(cfg.anim_intensity);
+        cfg.anim_events = normalize_anim_events(&cfg.anim_events);
+        assert_eq!(cfg.anim_style, "soft");
+        assert_eq!(cfg.anim_duration, 600.0);
+        assert_eq!(cfg.anim_intensity, 0.0);
+        assert!(!cfg.anim_events.contains_key("nope"), "unknown events are dropped");
+        assert!(!cfg.anim_events.contains_key("tabs"), "a malformed event is ignored");
+        assert!(!cfg.anim_events.contains_key("alert"), "an event with no readable value is ignored");
+        let open = cfg.anim_events.get("open_close").expect("open_close is kept");
+        assert_eq!(open.style.as_deref(), Some("bubble"));
+        assert_eq!(open.duration, Some(100.0));
+        assert_eq!(open.intensity, Some(1.0));
+        let card = cfg.anim_events.get("card").expect("card is kept");
+        assert_eq!(card.style.as_deref(), Some("soft"), "an unknown style falls back to Soft");
+        assert_eq!(card.duration, Some(450.0));
+        assert_eq!(card.intensity, Some(0.33));
+        let rings = cfg.anim_events.get("rings").expect("rings keeps its duration");
+        assert_eq!(rings.duration, Some(600.0));
+        assert_eq!(rings.style, None, "rings ignore style");
+        assert_eq!(rings.intensity, None, "rings ignore intensity");
+
+        // A completely malformed map is empty, never an unreadable file.
+        for bad in ["[]", "\"fast\"", "3", "null"] {
+            let c: Config = serde_json::from_str(&format!(r##"{{"anim_events":{bad},"scale":0.8}}"##))
+                .expect("malformed anim_events does not break parsing");
+            assert!(c.anim_events.is_empty(), "{bad} yields no overrides");
+            assert_eq!(c.scale, 0.8, "{bad} keeps the other settings");
+        }
+
+        // A rings override needs a duration; style and intensity alone are not an override.
+        let mut only_style = std::collections::BTreeMap::new();
+        only_style.insert(
+            "rings".to_string(),
+            AnimEvent { style: Some("fade".into()), duration: None, intensity: Some(0.4) },
+        );
+        assert!(normalize_anim_events(&only_style).is_empty());
+
+        // Serialisation leaves absent fields out, so "absent = follows global" round-trips.
+        let card_only = std::collections::BTreeMap::from([(
+            "card".to_string(),
+            AnimEvent { style: Some("slide".into()), duration: None, intensity: None },
+        )]);
+        let json = serde_json::to_value(AnimEvent { style: Some("slide".into()), duration: None, intensity: None }).unwrap();
+        assert!(json.get("duration").is_none() && json.get("intensity").is_none(), "{json}");
+        let mut c = Config { anim_events: card_only, ..Default::default() };
+        c = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        let back = c.anim_events.get("card").unwrap();
+        assert_eq!(back.style.as_deref(), Some("slide"));
+        assert_eq!((back.duration, back.intensity), (None, None));
     }
 }

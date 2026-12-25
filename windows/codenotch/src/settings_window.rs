@@ -1,6 +1,6 @@
 //! The settings window. Created when it is opened and destroyed when it is closed, so no second
 //! WebView sits hidden for the life of the app. Frameless and transparent so the active theme
-//! paints it (Standard) or Liquid Glass blurs the desktop behind it through the native host
+//! paints it (Standard) or Frosted Glass blurs the desktop behind it through the native host
 //! backdrop, the same way the notch does.
 
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -57,7 +57,7 @@ fn open_now(app: &AppHandle) {
         .shadow(false)
         // Settings is an app window, not a page in a browser (harden(), 8.6).
         .devtools(false)
-        // Transparent in every material: Standard paints the theme's colours itself, Liquid Glass
+        // Transparent in every material: Standard paints the theme's colours itself, Frosted Glass
         // lets the host backdrop (glass.rs) blur the desktop behind the page.
         .transparent(true)
         .center()
@@ -75,7 +75,7 @@ fn open_now(app: &AppHandle) {
         // A page that never reports ready must not leave the window open but invisible
         Ok(w) => {
             // Its own host backdrop layer: empty while the material is Standard, the card clipped to
-            // its rounded glass surface while it is Liquid Glass.
+            // its rounded glass surface while it is Frosted Glass.
             crate::glass::attach(&w);
             harden(&w);
             // Built: the pill is held open as a live preview while Settings is there.

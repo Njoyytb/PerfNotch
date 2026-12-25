@@ -33,12 +33,12 @@
   body{--edge:var(--edge-open);--rest-edge:var(--edge-folded)}
   body.folded{--edge:var(--edge-folded)}
   /* Computed surface fills (8.4, 8.5): applyOpacity() writes these from the palette and the two
-     pill opacity settings; Liquid Glass swaps the background/card tokens for the glass tint at
+     pill opacity settings; Frosted Glass swaps the background/card tokens for the glass tint at
      about 50 %. Text, rings, icons and the border never use them, so they stay opaque and crisp. */
   :root{--surf-open:var(--background);--surf-folded:var(--background);--card-fill:var(--card)}
   body{--surf:var(--surf-open)}
   body.folded{--surf:var(--surf-folded)}
-  /* Liquid Glass (8.5): --glass-k is the active pill opacity (open or folded) and
+  /* Frosted Glass (8.5): --glass-k is the active pill opacity (open or folded) and
      --glass-shine-rgb the shine colour, both written by applyOpacity(). The fillets switch their
      ring and fill to the glass rim in glass mode. */
   :root{--glass-k-open:1;--glass-k-folded:1;--glass-shine-rgb:255,255,255}
@@ -56,13 +56,16 @@
     position:absolute;right:0;top:50%;transform:translateY(-50%);
     /* Width follows the Pill width slider; height (padding, gaps and the cells) the Pill height
        slider. The window keeps its size; the hot rectangle and the card follow the pill itself. */
-    width:max(calc(70px * var(--pill-w)),calc(var(--ring) + 10px));padding:calc(18px * var(--pill-h)) 0;background:var(--surf);
+    width:max(calc(70px * var(--pill-w)),calc(var(--ring) + 10px));background:var(--surf);
     border-radius:20px 0 0 20px;
     /* Stays visible on dark wallpapers: a thin stroke plus a faint glow, the only outline when black sits on black */
     border:var(--edge-w) solid var(--edge);border-right:none;
     box-shadow:none;
-    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:calc(14px * var(--pill-h));cursor:pointer;
+    display:flex;align-items:stretch;justify-content:center;cursor:pointer;
   }
+  /* Rings live in their own clipping layer: the pill box follows its content, and while a tab
+     switch resizes it the rings keep their size and are revealed or masked at its edge. */
+  #cells{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:calc(14px * var(--pill-h));padding:calc(18px * var(--pill-h)) 0;flex:1 1 auto;overflow:hidden}
   /* Fillets: the concave arcs between the pill's top/bottom and the screen edge (the inverse rounded
      corner in the upstream design frame). An R×R black square hugs the edge and a radial gradient
      punches out the circle of radius R centred on its outer corner; what remains is the arc. A 1 px
@@ -81,7 +84,9 @@
     bottom:calc(-1 * var(--fillet));
     background:radial-gradient(circle at 0 100%, transparent calc(var(--fillet) - var(--edge-w) - 0.5px - var(--aa-feather)), var(--fillet-edge) calc(var(--fillet) - var(--edge-w) - 0.5px + var(--aa-feather)), var(--fillet-edge) calc(var(--fillet) - 0.5px - var(--aa-feather)), var(--fillet-fill) calc(var(--fillet) + 0.5px + var(--aa-feather)));
   }
-  .cell{display:flex;flex-direction:column;align-items:center;gap:calc(4px * var(--pill-rs))}
+  /* A fillet that would reach or cross the monitor edge is left out; the body meets the edge straight. */
+  body.cut-fillet-start #pill::before,body.cut-fillet-end #pill::after{display:none}
+  .cell{display:flex;flex-direction:column;align-items:center;gap:calc(4px * var(--pill-rs));flex:none}
   /* The ring takes the Mac's own share of the body, NotchLayout.ringDiameter against sideBodyDepth: 44 in
      70. The arcs are drawn in a 56-unit viewBox and scale with the ring on their own; the reading text
      is sized here in px, so it takes the same factor. */
@@ -97,8 +102,9 @@
   .ringwrap > svg.ring{position:absolute;inset:0;overflow:visible}
   /* The Mac's NotchMotion.glide: an open card travels to the next cell as one object, its tail with it,
      instead of jumping there. Only between cells; a card that opens appears where it belongs. */
-  #card.gliding,#tail.gliding{transition:top .3s cubic-bezier(.33,1,.68,1),left .3s cubic-bezier(.33,1,.68,1)}
+  #card.gliding,#tail.gliding{transition:top var(--m-glide-dur,300ms) cubic-bezier(.33,1,.68,1),left var(--m-glide-dur,300ms) cubic-bezier(.33,1,.68,1)}
   @media (prefers-reduced-motion: reduce){#card.gliding,#tail.gliding{transition:none}}
+  body.motion-off #card.gliding,body.motion-off #tail.gliding{transition:none}
 
   /* Reading text in the middle of the ring, and the short label under it. */
   .pct{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:calc(12px * var(--pill-rs));font-weight:600;color:var(--text);font-variant-numeric:tabular-nums;letter-spacing:-.2px;pointer-events:none}
@@ -154,10 +160,14 @@
      than a fixed 70 px column. The card is centred under (or over) the hovered ring by `placeCard`. */
   body[data-edge="top"] #pill,body[data-edge="bottom"] #pill{
     right:auto;left:50%;top:auto;transform:translateX(-50%);
-    flex-direction:row;width:auto;height:calc(82px * var(--pill-h));padding:calc(12px * var(--pill-h)) calc(18px * var(--pill-w));gap:calc(14px * var(--pill-w));
+    width:auto;height:calc(82px * var(--pill-h));
     /* Both ends have a flare here, and each flare's edge line runs on into the pill's own: without this
        one, the far flare's line stopped short at the pill and stood out of it as a stub */
     border-right:var(--edge-w) solid var(--edge);
+  }
+  body[data-edge="top"] #cells,body[data-edge="bottom"] #cells{
+    flex-direction:row;gap:calc(14px * var(--pill-w));
+    padding:calc(12px * var(--pill-h)) calc(18px * var(--pill-w));
   }
   body[data-edge="top"] #pill::before,body[data-edge="top"] #pill::after,
   body[data-edge="bottom"] #pill::before,body[data-edge="bottom"] #pill::after{right:auto;top:auto;bottom:auto}
@@ -185,14 +195,17 @@
      thing that shows a black pill against a black wallpaper. Its length and thickness follow Pill width and height with the open pill. */
   #pill{--clip-open:inset(-40px -1px -40px -1px round 0);
     --clip-rest:inset(calc(50% - var(--fold-len) / 2) 0 calc(50% - var(--fold-len) / 2) calc(100% - var(--fold-thick)) round var(--fold-rad) 0 0 var(--fold-rad));
-    clip-path:var(--clip-open);transition:clip-path .36s cubic-bezier(.32,.72,.24,1)}
+    clip-path:var(--clip-open);transition:clip-path var(--m-open-dur,300ms) var(--m-open-ease,cubic-bezier(.32,.72,.24,1))}
   body.folded #pill{clip-path:var(--clip-rest)}
+  /* 8.7 open_close Fade: the open pill fades as a whole instead of clipping; the resting outline takes over. */
+  body[data-open-style="fade"] #pill,body[data-open-style="fade"].folded #pill{clip-path:var(--clip-open);transition:opacity var(--m-open-dur,300ms) var(--m-open-ease,ease)}
+  body[data-open-style="fade"].folded #pill{opacity:0}
   /* Vector outline modes draw the pill, its fillets and its border as one SVG shape. */
   body.contour-ready.aa-vector #pill,body.contour-ready.aa-border-vector #pill{background:transparent;border-color:transparent !important}
   body.contour-ready.aa-vector #pill::before,body.contour-ready.aa-vector #pill::after,
   body.contour-ready.aa-border-vector #pill::before,body.contour-ready.aa-border-vector #pill::after{display:none}
   #pillContour{position:absolute;pointer-events:none;overflow:visible;display:none;
-    transform-origin:100% 50%;transition:transform .36s cubic-bezier(.32,.72,.24,1),opacity .18s ease}
+    transform-origin:100% 50%;transition:transform var(--m-open-dur,300ms) var(--m-open-ease,cubic-bezier(.32,.72,.24,1)),opacity var(--m-open-fade-dur,180ms) ease}
   body.contour-ready.aa-vector #pillContour,body.contour-ready.aa-border-vector #pillContour{display:block}
   #pillContour path{fill:var(--surf);stroke:none;shape-rendering:geometricPrecision}
   #pillContour path#pillContourFill{fill:var(--surf);stroke:none}
@@ -224,6 +237,7 @@
   body[data-edge="top"] #pillContour{transform-origin:50% 0}
   body[data-edge="bottom"] #pillContour{transform-origin:50% 100%}
   body.folded[data-edge="top"] #pillContour,body.folded[data-edge="bottom"] #pillContour{transform:scale(.2,.14)}
+  body[data-open-style="fade"].folded #pillContour{transform:none}
   @media(prefers-reduced-motion:reduce){#pillContour{transition:none}}
   body[data-edge="left"] #pill{--clip-rest:inset(calc(50% - var(--fold-len) / 2) calc(100% - var(--fold-thick)) calc(50% - var(--fold-len) / 2) 0 round 0 var(--fold-rad) var(--fold-rad) 0)}
   body[data-edge="top"] #pill,body[data-edge="bottom"] #pill{--clip-open:inset(-1px -40px -1px -40px round 0)}
@@ -234,8 +248,14 @@
      pill's fill in either palette, where --edge is 1.5:1. */
   #rest{position:absolute;box-sizing:border-box;background:var(--surf);border:var(--edge-w) solid var(--rest-edge);pointer-events:none;
     right:0;top:50%;translate:0 -50%;width:var(--fold-thick);height:var(--fold-len);border-right:none;border-radius:var(--fold-rad) 0 0 var(--fold-rad);
-    opacity:0;transition:opacity .16s ease,background-color .3s ease,border-color .3s ease}
-  body.folded #rest{opacity:1;transition:opacity .2s ease .18s,background-color .3s ease,border-color .3s ease} /* arrives as the clip does */
+    /* The folded outline is only needed while folded: it leaves in one frame as soon as the pill starts
+       opening, so it never sits as a ghost bar over the expanding pill at any animation duration. */
+    opacity:0;transition:opacity .01s linear,background-color .3s ease,border-color .3s ease}
+  body.folded #rest{opacity:1;transition:opacity var(--m-open-fade-dur,180ms) ease calc(var(--m-open-dur,300ms) * .5),background-color .3s ease,border-color .3s ease} /* arrives as the clip does */
+  body[data-open-style="fade"] #rest,body[data-open-style="fade"].folded #rest{transition:opacity var(--m-open-dur,300ms) var(--m-open-ease,ease),background-color .3s ease,border-color .3s ease}
+  /* 8.7 open_close Bubble: the folded pill settles with a small overshoot. */
+  @keyframes mOpenBubble{0%{scale:.84}60%{scale:calc(1 + var(--m-open-overshoot,.044))}100%{scale:1}}
+  body[data-open-style="bubble"].folded #rest{animation:mOpenBubble var(--m-open-dur,300ms) var(--m-open-ease,cubic-bezier(.34,1.4,.64,1)) both}
   /* With Adaptive pill on, it follows what is behind it instead, as the iPhone's home indicator does:
      Rust reads the screen beside it (backdrop.rs) and says which backdrop it is on, and the pill takes
      the palette that stands out there. Until Rust answers, and once it is switched off, Theme decides. */
@@ -247,15 +267,19 @@
   body[data-edge="bottom"] #rest{bottom:0;border-bottom:none;border-radius:var(--fold-rad) var(--fold-rad) 0 0}
   /* The rings leave by fading and sliding a little toward the edge, one after another — the Mac's
      NotchMotion.stagger, 28 of its design px (10 here), and no scaling: the clip does the concealing */
-  .cell{transition:opacity .18s ease calc(var(--i,0) * 28ms),translate .3s cubic-bezier(.32,.72,.24,1) calc(var(--i,0) * 28ms)}
-  body.folded .cell{opacity:0;translate:10px 0}
-  body.folded[data-edge="left"] .cell{translate:-10px 0}
-  body.folded[data-edge="top"] .cell{translate:0 -10px}
-  body.folded[data-edge="bottom"] .cell{translate:0 10px}
+  .cell{transition:opacity var(--m-open-fade-dur,180ms) ease calc(var(--i,0) * var(--m-open-stagger,28ms)),translate var(--m-open-dur,300ms) var(--m-open-ease,cubic-bezier(.32,.72,.24,1)) calc(var(--i,0) * var(--m-open-stagger,28ms))}
+  body.folded .cell{opacity:0;translate:var(--m-open-dist,10px) 0}
+  body.folded[data-edge="left"] .cell{translate:calc(-1 * var(--m-open-dist,10px)) 0}
+  body.folded[data-edge="top"] .cell{translate:0 calc(-1 * var(--m-open-dist,10px))}
+  body.folded[data-edge="bottom"] .cell{translate:0 var(--m-open-dist,10px)}
+  body[data-open-style="fade"] .cell,body[data-open-style="fade"].folded .cell{translate:0 0}
+  /* Slide travels without fading: cells and contour only move, unlike Soft which fades and slides. */
+  body[data-open-style="slide"] #pillContour{transition:transform var(--m-open-dur,300ms) var(--m-open-ease,cubic-bezier(.32,.72,.24,1))}
+  body[data-open-style="slide"] .cell,body[data-open-style="slide"].folded .cell{opacity:1;transition:translate var(--m-open-dur,300ms) var(--m-open-ease,cubic-bezier(.32,.72,.24,1)) calc(var(--i,0) * var(--m-open-stagger,28ms))}
   /* Shown as the notch opens, its arc still buried in the notch; gone once the arc is back in */
   .handle{transition:opacity .01s linear}
-  body.folded .handle{opacity:0;pointer-events:none;transition:opacity .04s linear .23s}
-  @media (prefers-reduced-motion: reduce){#pill,#rest,body.folded #rest,.cell,.handle{transition:none}}
+  body.folded .handle{opacity:0;pointer-events:none;transition:opacity .04s linear calc(var(--m-open-dur,300ms) * .64)}
+  @media (prefers-reduced-motion: reduce){#pill,#rest,body.folded #rest,.cell,.handle,#orbGoo,#notice{transition:none}}
 
   /* The settings orb past the far end of the pill, as on the Mac (SettingsOrb). At rest it is a
      quarter arc tucked into that fillet's pocket, concentric with it and a gap inside; under the
@@ -282,6 +306,8 @@
   body[data-edge="left"] #orb,body[data-edge="top"] #orb{--arc:180deg}
   body[data-edge="bottom"] #orb{--arc:90deg}
   @media (prefers-reduced-motion: reduce){.handle > *{transition:none}}
+  /* 8.7: Animations off (or Windows Reduce animations) makes every motion instantaneous. */
+  body.motion-off #pill,body.motion-off #pillContour,body.motion-off #rest,body.motion-off .cell,body.motion-off .handle,body.motion-off .handle > *,body.motion-off #orbGoo,body.motion-off #card,body.motion-off #tail,body.motion-off #notice{transition:none !important;animation:none !important}
   /* Carried, the orb's parts are drawn frame by frame from the carry's times (drawCarriedHandle) */
   .handle.carried > *{transition:none}
   /* The orb's goo (drawOrb) stands in for the arc and the disc while it runs. Over the pill, unlike
@@ -318,7 +344,7 @@
   #grip .dot{fill:var(--handle-fill);stroke:var(--handle-edge)}
   #gripGoo .rim{flood-color:var(--handle-edge)} #gripGoo .fill{flood-color:var(--handle-fill)}
   body.glass .h-disc{box-shadow:inset 1px 1.5px 0 0 rgba(var(--glass-shine-rgb),.85),inset 0 -1.5px 0 0 rgba(0,0,0,.35)}
-  /* Liquid Glass (8.5). The desktop behind the window is blurred and clipped to these shapes by
+  /* Frosted Glass (8.5). The desktop behind the window is blurred and clipped to these shapes by
      the Windows compositor (glass.rs); what is painted here is the glass over that blur. The
      Apple material is not a flat frosted tint: its body stays clear enough to show the blurred
      colours, and most of its character is light on the edges: a bright specular band along the
@@ -458,7 +484,7 @@
     <div class="h-disc"></div>
     <svg class="h-glyph" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M10.03 4.66L10.14 1.97 A10.20 10.20 0 0 1 13.86 1.97 L13.97 4.66A7.60 7.60 0 0 1 15.80 5.42L17.78 3.59 A10.20 10.20 0 0 1 20.41 6.22 L18.58 8.20A7.60 7.60 0 0 1 19.34 10.03L22.03 10.14 A10.20 10.20 0 0 1 22.03 13.86 L19.34 13.97A7.60 7.60 0 0 1 18.58 15.80L20.41 17.78 A10.20 10.20 0 0 1 17.78 20.41 L15.80 18.58A7.60 7.60 0 0 1 13.97 19.34L13.86 22.03 A10.20 10.20 0 0 1 10.14 22.03 L10.03 19.34A7.60 7.60 0 0 1 8.20 18.58L6.22 20.41 A10.20 10.20 0 0 1 3.59 17.78 L5.42 15.80A7.60 7.60 0 0 1 4.66 13.97L1.97 13.86 A10.20 10.20 0 0 1 1.97 10.14 L4.66 10.03A7.60 7.60 0 0 1 5.42 8.20L3.59 6.22 A10.20 10.20 0 0 1 6.22 3.59 L8.20 5.42A7.60 7.60 0 0 1 10.03 4.66 ZM7.90 12a4.10 4.10 0 1 0 8.20 0a4.10 4.10 0 1 0 -8.20 0Z"/></svg>
   </div>
-  <div id="pill"></div><!-- one .cell per indicator from the registry, laid out by CSS for the current edge -->
+  <div id="pill"><div id="cells"></div></div><!-- one .cell per indicator from the registry, laid out by CSS for the current edge -->
   <div id="rest"></div><!-- after the pill, so its outline is drawn over the clipped pill -->
   <svg id="orbGoo" viewBox="-65 -65 130 130" aria-hidden="true">
     <defs>
@@ -486,6 +512,30 @@ const invoke = window.__TAURI__.core.invoke;
 const listen = window.__TAURI__.event.listen;
 let notchEdge='top';
 function edgeIsVertical(){ return notchEdge==='left'||notchEdge==='right'; }
+/* End fillets Rust leaves out because they would cross the monitor edge and show on the screen
+   next to it: [start, end], where start is the left end on flat edges (top on upright ones) and
+   end the right (bottom) one. The body then stays flush against the edge. */
+let filletCut=[false,false];
+/* Root clip from Rust, in CSS px from the window's top, right, bottom and left. Where the window
+   hangs past its monitor onto a neighbouring one, it is cut at the monitor edge with a small
+   margin, so an overhanging fillet, border or shadow cannot leave a 1-2 px sliver on the other
+   screen. */
+let monitorClip=[0,0,0,0];
+function applyMonitorClip(v){
+  const next=Array.isArray(v)&&v.length===4?v.map(n=>Math.max(0,Number(n)||0)):[0,0,0,0];
+  if(next.every((n,i)=>n===monitorClip[i])) return;
+  monitorClip=next;
+  const root=document.getElementById('root');
+  if(root) root.style.clipPath=monitorClip.some(n=>n>0)?`inset(${monitorClip[0]}px ${monitorClip[1]}px ${monitorClip[2]}px ${monitorClip[3]}px)`:'';
+}
+function applyFilletCut(v){
+  const next=[Array.isArray(v)&&v[0]===true,Array.isArray(v)&&v[1]===true];
+  if(next[0]===filletCut[0]&&next[1]===filletCut[1]) return;
+  filletCut=next;
+  document.body.classList.toggle('cut-fillet-start',filletCut[0]);
+  document.body.classList.toggle('cut-fillet-end',filletCut[1]);
+  reportHot();
+}
 let antialiasBorderMode='ssaa';
 let antialiasInternalMode='ssaa';
 let borderThickness=2.5;
@@ -502,6 +552,96 @@ let glintX=0, glintY=0, glintOn=false, glintRaf=0;
 const glintLast=new WeakMap();
 let glintSvgKey='';
 let folded=false;
+/* 8.7 animations: one settings object read by every animation helper. Windows "Reduce animations"
+   (prefers-reduced-motion) and the global switch always win; each event can override style,
+   duration and intensity, except rings (duration only). No idle work: motions run on state
+   changes only and stop when they finish. */
+const MOTION_EVENTS=['open_close','card','tabs','rings','alert'];
+const ANIM_STYLES=['fade','slide','bubble','soft'];
+let motion={enabled:true,style:'soft',duration:300,intensity:0.55,events:{}};
+const reduceMotionQuery=window.matchMedia?window.matchMedia('(prefers-reduced-motion: reduce)'):null;
+let systemReduced=!!(reduceMotionQuery&&reduceMotionQuery.matches);
+function animNum(v,lo,hi,def){ const n=Number(v); return Number.isFinite(n)?Math.min(hi,Math.max(lo,n)):def; }
+function sanitizeMotion(v){
+  const out={enabled:v&&v.enabled!==false,style:'soft',duration:300,intensity:0.55,events:{}};
+  if(v&&typeof v==='object'){
+    if(ANIM_STYLES.includes(v.style)) out.style=v.style;
+    out.duration=Math.round(animNum(v.duration,100,600,300));
+    out.intensity=Math.round(animNum(v.intensity,0,1,0.55)*100)/100;
+    const ev=v.events&&typeof v.events==='object'?v.events:{};
+    for(const key of MOTION_EVENTS){
+      const src=ev[key]; if(!src||typeof src!=='object') continue;
+      const e={};
+      if(key!=='rings'&&ANIM_STYLES.includes(src.style)) e.style=src.style;
+      if(src.duration!==undefined&&src.duration!==null&&Number.isFinite(Number(src.duration))) e.duration=Math.round(animNum(src.duration,100,600,out.duration));
+      if(key!=='rings'&&src.intensity!==undefined&&src.intensity!==null&&Number.isFinite(Number(src.intensity))) e.intensity=Math.round(animNum(src.intensity,0,1,out.intensity)*100)/100;
+      if(key==='rings'&&e.duration===undefined) continue;
+      if(Object.keys(e).length) out.events[key]=e;
+    }
+  }
+  return out;
+}
+function motionOn(){ return motion.enabled && !systemReduced; }
+function eventMotion(event){
+  const ev=motion.events[event]||{};
+  return {
+    on: motionOn(),
+    style: ANIM_STYLES.includes(ev.style)?ev.style:motion.style,
+    duration: Number.isFinite(ev.duration)?ev.duration:motion.duration,
+    intensity: Number.isFinite(ev.intensity)?ev.intensity:motion.intensity
+  };
+}
+/* Unit vector from the pill toward its screen edge: the way cards slide in, cells leave and alerts nudge. */
+function edgeVector(){
+  if(notchEdge==='left') return [-1,0];
+  if(notchEdge==='top') return [0,-1];
+  if(notchEdge==='bottom') return [0,1];
+  return [1,0];
+}
+function easeForStyle(style){
+  if(style==='bubble') return 'cubic-bezier(.34,1.4,.64,1)';
+  if(style==='fade') return 'cubic-bezier(.2,.8,.2,1)';
+  return 'cubic-bezier(.32,.72,.24,1)';
+}
+function stopTransientMotions(){
+  for(const el of document.querySelectorAll('#pill .cell, #pill .ringwrap')) el.getAnimations().forEach(a=>a.cancel());
+}
+function applyMotion(v){
+  motion=sanitizeMotion(v);
+  const body=document.body, root=document.documentElement.style;
+  if(!body) return;
+  const oc=eventMotion('open_close'), cm=eventMotion('card');
+  body.dataset.openStyle=oc.style;
+  body.classList.toggle('motion-off', !motionOn());
+  root.setProperty('--m-open-dur', oc.duration+'ms');
+  root.setProperty('--m-open-ease', easeForStyle(oc.style));
+  root.setProperty('--m-open-dist', (18*oc.intensity).toFixed(2)+'px');
+  root.setProperty('--m-open-overshoot', (0.08*oc.intensity).toFixed(3));
+  root.setProperty('--m-open-stagger', Math.min(28,Math.max(0,Math.round(oc.duration*0.093)))+'ms');
+  root.setProperty('--m-open-fade-dur', Math.max(1,Math.round(oc.duration*0.5))+'ms');
+  root.setProperty('--m-glide-dur', cm.duration+'ms');
+  if(!motionOn()) snapRunningMotions();
+}
+function snapRunningMotions(){
+  stopTabResize(true);
+  stopTransientMotions();
+  stopRingAnimations(true);
+  finishCardMotion();
+  if(glassFold.raf){ cancelAnimationFrame(glassFold.raf); glassFold.raf=0; glassFold.p=glassFold.to; updateGlassScene(); }
+  // Finish any orb or grip run at its target and repaint, so cutting animations off never leaves a
+  // half-drawn orb or dots behind.
+  if(gripRun){ gripSep=gripRun.to; gripRun=null; }
+  gripHover.v=gripHover.to; gripHover.velocity=0;
+  if(arcRun){ arcSep=arcRun.to; arcRun=null; }
+  release=null; orb.classList.remove('releasing');
+  if(card.classList.contains('gliding')) endGlide();
+  if(!(carried&&handleCarry&&!handleCarry.landedAt)){ drawGrip(); drawOrb(performance.now()); }
+}
+if(reduceMotionQuery){
+  const onReduceChange=()=>{ systemReduced=reduceMotionQuery.matches; applyMotion(motion); };
+  if(reduceMotionQuery.addEventListener) reduceMotionQuery.addEventListener('change',onReduceChange);
+  else if(reduceMotionQuery.addListener) reduceMotionQuery.addListener(onReduceChange);
+}
 const WAKE_BAND=10;
 let pillContour=null, contourFill=null, contourSheen=null, contourShade=null, contourGlint=null, contourGeo=null, contourClip=null, contourHi=null, contourStroke=null;
 function paintPillContour(){
@@ -557,7 +697,9 @@ function paintPillContour(){
   const width=vertical?W:H+2*F,height=vertical?H+2*F:W;
   pillContour.setAttribute('viewBox',`0 0 ${width} ${height}`);
   Object.assign(pillContour.style,{left:`${(r.left-(vertical?0:F))/z}px`,top:`${(r.top-(vertical?F:0))/z}px`,width:`${width/z}px`,height:`${height/z}px`,display:'block'});
-  const openPath=`M${W} 0 A${F} ${F} 0 0 1 ${W-F} ${F} H${R} Q0 ${F} 0 ${F+R} V${F+H-R} Q0 ${F+H} ${R} ${F+H} H${W-F} A${F} ${F} 0 0 1 ${W} ${H+2*F}`;
+  const pathStart=filletCut[0]?`M${W} ${F}`:`M${W} 0 A${F} ${F} 0 0 1 ${W-F} ${F}`;
+  const pathEnd=filletCut[1]?`H${W}`:`H${W-F} A${F} ${F} 0 0 1 ${W} ${H+2*F}`;
+  const openPath=`${pathStart} H${R} Q0 ${F} 0 ${F+R} V${F+H-R} Q0 ${F+H} ${R} ${F+H} ${pathEnd}`;
   const transform=notchEdge==='left'?`matrix(-1 0 0 1 ${W} 0)`:notchEdge==='top'?`matrix(0 -1 1 0 0 ${W})`:notchEdge==='bottom'?'matrix(0 1 1 0 0 0)':'matrix(1 0 0 1 0 0)';
   contourFill.setAttribute('d',openPath+' Z');
   contourSheen.setAttribute('d',openPath+' Z');
@@ -712,7 +854,7 @@ function readPalette(){
   BORDER=v('--border',BORDER); BORDER_REST=v('--border_rest',BORDER_REST);
   applyOpacity();
 }
-/* 8.4 pill opacity and 8.5 Liquid Glass: one applier for the computed surface fills. The surfaces
+/* 8.4 pill opacity and 8.5 Frosted Glass: one applier for the computed surface fills. The surfaces
    use them (pill, fillets, folded pill, card, tail) and their outlines fade with them through
    --edge-open / --edge-folded (updateEdgeVars); text, rings, icons and the orb stay crisp. */
 function updateSheenGradient(alpha,uo){
@@ -733,7 +875,7 @@ function updateSheenGradient(alpha,uo){
   setS('pillGlintA',shine,0);
   setS('pillGlintB',shine,0);
 }
-/* Liquid Glass (8.5): the surfaces the Windows compositor blurs the desktop behind (glass.rs).
+/* Frosted Glass (8.5): the surfaces the Windows compositor blurs the desktop behind (glass.rs).
    Measured here in physical pixels and sent by set_glass_scene; while the pill folds the clip is
    stepped every frame on the same curve and timing as the CSS clip-path, so the blurred shape
    stays inside the visible glass. Without the native blur the CSS material stands alone. */
@@ -786,7 +928,7 @@ function glassScene(){
     const vertical=edgeIsVertical();
     const F=(parseFloat(getComputedStyle(pillEl).getPropertyValue('--fillet'))||38.7)*z*dpr;
     const pw=pr.width*dpr, ph=pr.height*dpr, thick=vertical?pw:ph, long=vertical?ph:pw;
-    shapes.push({kind:'notch',edge:notchEdge,x:pr.left*dpr-(vertical?0:F),y:pr.top*dpr-(vertical?F:0),w:thick,h:long,f:F,r:Math.min(20*z*dpr,thick/2,long/2),clip:glassClipRect(pr,z,dpr)});
+    shapes.push({kind:'notch',edge:notchEdge,x:pr.left*dpr-(vertical?0:F),y:pr.top*dpr-(vertical?F:0),w:thick,h:long,f:F,r:Math.min(20*z*dpr,thick/2,long/2),cut_start:filletCut[0],cut_end:filletCut[1],clip:glassClipRect(pr,z,dpr)});
   }
   const cardEl=document.getElementById('card');
   if(cardEl&&cardEl.classList.contains('show')){
@@ -811,19 +953,19 @@ function updateGlassScene(){
 function clearGlassScene(){ glassHidden=true; updateGlassScene(); }
 function glassFoldTo(f){
   const now=performance.now(), from=glassFold.p, to=f?1:0;
-  cancelAnimationFrame(glassFold.raf);
-  const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if(reduce||Math.abs(to-from)<0.001){ glassFold.p=to; updateGlassScene(); return; }
-  glassFold.from=from; glassFold.to=to; glassFold.start=now; glassFold.dur=360*Math.abs(to-from);
+  cancelAnimationFrame(glassFold.raf); glassFold.raf=0;
+  const om=eventMotion('open_close');
+  if(!om.on||om.style==='fade'||Math.abs(to-from)<0.001){ glassFold.p=to; glassFold.from=to; glassFold.to=to; updateGlassScene(); return; }
+  glassFold.from=from; glassFold.to=to; glassFold.start=now; glassFold.dur=Math.max(1,om.duration*Math.abs(to-from));
   const step=t=>{
     const x=Math.min(1,(t-glassFold.start)/glassFold.dur);
     glassFold.p=glassFold.from+(glassFold.to-glassFold.from)*FOLD_EASE(x);
     updateGlassScene();
-    if(x<1) glassFold.raf=requestAnimationFrame(step); else glassFold.p=glassFold.to;
+    if(x<1) glassFold.raf=requestAnimationFrame(step); else { glassFold.raf=0; glassFold.p=glassFold.to; updateGlassScene(); }
   };
   glassFold.raf=requestAnimationFrame(step);
 }
-/* Liquid Glass (8.5): a soft specular glint follows the pointer over the glass surface under it
+/* Frosted Glass (8.5): a soft specular glint follows the pointer over the glass surface under it
    (a live specular highlight, as on the Apple material). CSS surfaces read --gx/--gy/--glint; the
    SVG contour mode moves the pillGlintGrad centre, expressed in the contour's pre-transform
    coordinates so the edge transform maps it under the pointer. */
@@ -970,6 +1112,8 @@ invoke('get_glass_glint').then(on=>applyGlassGlint(on===true)).catch(()=>{});
 listen('glass_glint',e=>applyGlassGlint(e.payload===true)).catch(()=>{});
 invoke('get_pill_size').then(applyPillSize).catch(()=>{});
 listen('pill_size',e=>applyPillSize(e.payload)).catch(()=>{});
+invoke('get_animations').then(applyMotion).catch(()=>{});
+listen('animations',e=>applyMotion(e.payload)).catch(()=>{});
 /* Which screen edge the notch is pinned to. Rust owns it (it is what placed the window); the page is
    told so it can mirror or rotate itself to match. 'top' is the default. */
 // Show on hover — the logic is beside the handles below; declared here, since reportHot reads `folded` from the first frame
@@ -995,11 +1139,16 @@ function applyInsets(v){
 // Pushed on every placement, and asked for once in case the placement happened before this page was listening
 listen('notch_insets',e=>applyInsets(e.payload)).catch(()=>{});
 invoke('get_notch_insets').then(applyInsets).catch(()=>{});
+listen('notch_fillet_cut',e=>applyFilletCut(e.payload)).catch(()=>{});
+invoke('get_notch_fillets').then(applyFilletCut).catch(()=>{});
+listen('notch_monitor_clip',e=>applyMonitorClip(e.payload)).catch(()=>{});
+invoke('get_notch_monitor_clip').then(applyMonitorClip).catch(()=>{});
 function applyEdge(e){
   const next=(e==='left'||e==='right'||e==='top'||e==='bottom')?e:'top';
   if(next===notchEdge) return;
   notchEdge=next;
   document.body.dataset.edge=next;
+  stopTabResize(true);
   applyPillSize();
   // The window changes shape with the edge, and so does the width the zoom correction measures against
   reportDpr();
@@ -1034,19 +1183,73 @@ function applyTabs(list){
   tabOrder=Array.isArray(list)?list.filter(t=>t&&typeof t.id==='string'):[];
   renderRing();
 }
+/* 8.7 Tab switch: rings enter in the configured style with the 28 ms stagger; off leaves them still. */
 function animateTabIn(){
-  if(matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  [...pill.querySelectorAll('.cell')].forEach((el,i)=>el.animate(
-    [{opacity:0,transform:'translateY(-5px)'},{opacity:1,transform:'none'}],
-    {duration:230,delay:i*30,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'}));
+  const cells=[...pill.querySelectorAll('.cell')];
+  if(!cells.length) return;
+  for(const el of cells) el.getAnimations().forEach(a=>a.cancel());
+  const tm=eventMotion('tabs');
+  if(!tm.on||tm.duration<=0) return;
+  const [dx,dy]=edgeVector(), dist=22*tm.intensity;
+  const off=`translate(${(dx*dist).toFixed(2)}px, ${(dy*dist).toFixed(2)}px)`;
+  cells.forEach((el,i)=>{
+    let frames, easing='cubic-bezier(.2,.8,.2,1)';
+    if(tm.style==='fade') frames=[{opacity:0},{opacity:1}];
+    else if(tm.style==='slide') frames=[{transform:off},{transform:'none'}];
+    else if(tm.style==='bubble'){ frames=[{transform:'scale(0.9)'},{transform:'none'}]; easing=`cubic-bezier(.34,${(1+0.73*tm.intensity).toFixed(3)},.64,1)`; }
+    else frames=[{opacity:0,transform:off},{opacity:1,transform:'none'}];
+    el.animate(frames,{duration:tm.duration,delay:i*28,easing,fill:'backwards'});
+  });
+}
+/* 8.7 Tab switch resize: when the new tab holds a different number of rings, the pill itself grows
+   or shrinks to the new size in the tabs style; the rings keep their size and are revealed or
+   masked at the pill's edge while it moves. Off, instant, or a same-size tab leaves it still. */
+let tabResizeAnim=null, tabResizeRaf=0;
+function stopTabResize(snap){
+  if(!tabResizeAnim) return;
+  cancelAnimationFrame(tabResizeRaf); tabResizeRaf=0;
+  const a=tabResizeAnim; tabResizeAnim=null;
+  if(snap) a.finish(); else a.cancel();
+}
+function runTabResize(){
+  const a=tabResizeAnim;
+  if(!a) return;
+  if(card.classList.contains('show')) placeCard();
+  reportHot();
+  if(a.playState==='running') tabResizeRaf=requestAnimationFrame(runTabResize);
+  else { tabResizeAnim=null; tabResizeRaf=0; }
+}
+function pillOuterSize(){
+  const z=parseFloat(document.documentElement.style.zoom)||1;
+  const r=pill.getBoundingClientRect();
+  return (edgeIsVertical()?r.height:r.width)/z;
+}
+function animateTabResize(before){
+  const tm=eventMotion('tabs');
+  if(folded||!tm.on||tm.duration<=0||!(before>0)) return;
+  // A hover pill nobody is pointing at is about to fold: the default-tab switch at launch must not
+  // play a resize before the notch is even open.
+  if(onHover&&!pointerIn&&!preview&&!fullScreen) return;
+  const after=pillOuterSize();
+  if(Math.abs(after-before)<0.5) return;
+  const prop=edgeIsVertical()?'height':'width';
+  const ease=tm.style==='bubble'
+    ? `cubic-bezier(.34,${(1+0.5*tm.intensity).toFixed(3)},.64,1)`
+    : easeForStyle(tm.style);
+  tabResizeAnim=pill.animate([{[prop]:before+'px'},{[prop]:after+'px'}],{duration:tm.duration,easing:ease,fill:'none'});
+  reportHot();
+  tabResizeRaf=requestAnimationFrame(runTabResize);
 }
 function switchToTab(id){
   if(!id||id===activeTab||!tabIds().includes(id)) return;
+  const before=pillOuterSize(); // a switch during a resize starts from the size on screen now
+  stopTabResize(false);
   activeTab=id; hoverId=null;
   clearTimeout(hideTimer);
-  if(card.classList.contains('show')) hideCard();
+  if(cardOpen()) hideCard();
   renderRing();
   animateTabIn();
+  animateTabResize(before);
   // Hover mode: the card for the ring under the pointer follows the new tab at once.
   if(detailsOn==='hover'&&lastPointer&&pointerInHot(lastPointer.x,lastPointer.y)){
     const at=cellAt(lastPointer.x,lastPointer.y);
@@ -1060,10 +1263,93 @@ function fractionOf(s){
   if(!s||s.value==null||!Number.isFinite(s.value)||!(s.max>0)) return 0;
   return Math.min(Math.max(s.value/s.max,0),1);
 }
-function svgArc(r,frac,color,width){
-  if(!(frac>0)) return '';
-  const C=2*Math.PI*r, len=Math.min(frac,1)*C;
-  return `<circle cx="28" cy="28" r="${r}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-dasharray="${len.toFixed(2)} ${C.toFixed(2)}" transform="rotate(-90 28 28)"/>`;
+/* 8.7 Ring values: the arc glides from the previous reading to the new one, length and colour,
+   only on the visible tab and while the notch is open. One rAF loop runs only while an
+   interpolation is in flight, so a folded or idle notch does no work. */
+const SEVERITY_RANK={normal:0,warning:1,critical:2};
+const ringStates=new Map(), ringAnims=new Map();
+let ringRaf=0;
+function rgbOf(hex){
+  let h=String(hex||'#ffffff').replace('#','');
+  if(h.length===3) h=h.split('').map(c=>c+c).join('');
+  const n=parseInt(h,16);
+  if(!Number.isFinite(n)) return [255,255,255];
+  return [(n>>16)&255,(n>>8)&255,n&255];
+}
+function rgbCss(c){ return `rgb(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])})`; }
+function applyRingArc(cell, frac, color){
+  const arc=cell&&cell.querySelector('circle.arc'); if(!arc) return;
+  const C=2*Math.PI*25, len=Math.max(0,Math.min(1,frac))*C;
+  arc.setAttribute('stroke',rgbCss(color));
+  arc.setAttribute('stroke-dasharray',`${len.toFixed(2)} ${C.toFixed(2)}`);
+  arc.style.display=len>0.01?'':'none';
+}
+function runRing(){ if(!ringRaf) ringRaf=requestAnimationFrame(ringTick); }
+function ringTick(now){
+  ringRaf=0;
+  let active=false;
+  for(const [id,a] of ringAnims){
+    const u=a.dur>0?Math.min(1,Math.max(0,(now-a.start)/a.dur)):1;
+    const e=u<.5?2*u*u:1-Math.pow(-2*u+2,2)/2;
+    const frac=a.fromFrac+(a.toFrac-a.fromFrac)*e;
+    const color=[0,1,2].map(i=>a.fromColor[i]+(a.toColor[i]-a.fromColor[i])*e);
+    const st=ringStates.get(id);
+    if(st){ st.shownFrac=frac; st.shownColor=color; }
+    applyRingArc(cellFor(id),frac,color);
+    if(u<1) active=true;
+    else {
+      ringAnims.delete(id);
+      if(st){ st.shownFrac=a.toFrac; st.shownColor=a.toColor.slice(); }
+      applyRingArc(cellFor(id),a.toFrac,a.toColor);
+    }
+  }
+  if(active) runRing();
+}
+function stopRingAnimations(snap){
+  if(ringRaf){ cancelAnimationFrame(ringRaf); ringRaf=0; }
+  if(!ringAnims.size) return;
+  if(snap){
+    for(const [id,a] of ringAnims){
+      const st=ringStates.get(id);
+      if(st){ st.shownFrac=a.toFrac; st.shownColor=a.toColor.slice(); }
+      applyRingArc(cellFor(id),a.toFrac,a.toColor);
+    }
+  }
+  ringAnims.clear();
+}
+/* 8.7 Threshold alert: one pulse of the ring when a reading enters warning or critical. The style
+   picks the motion; the ring's current transform/filter is captured first, so a new alert
+   interrupts the previous pulse from where it is. */
+function pulseRing(id){
+  const cell=cellFor(id); if(!cell||folded) return;
+  const el=cell.querySelector('.ringwrap'); if(!el) return;
+  const am=eventMotion('alert'); if(!am.on||am.duration<=0) return;
+  const cs=getComputedStyle(el);
+  const curT=cs.transform&&cs.transform!=='none'?cs.transform:'';
+  const curF=cs.filter&&cs.filter!=='none'?cs.filter:'';
+  el.getAnimations().forEach(a=>a.cancel());
+  const I=am.intensity, [dx,dy]=edgeVector();
+  const dist=12*I, off=`translate(${(dx*dist).toFixed(2)}px, ${(dy*dist).toFixed(2)}px)`;
+  const flash=1.8, pop=1+I*0.08;
+  // A different style interrupting a pulse also brings the channel the old pulse was using back to rest.
+  const hasT=!!curT, hasF=!!curF&&curF!=='brightness(1)', restT=curT||'translate(0px, 0px)';
+  let frames;
+  if(am.style==='fade'){
+    frames=hasT
+      ? [{transform:curT,filter:curF||'brightness(1)'},{transform:'none',filter:`brightness(${flash})`,offset:.4},{transform:'none',filter:'brightness(1)'}]
+      : [{filter:curF||'brightness(1)'},{filter:`brightness(${flash})`,offset:.4},{filter:'brightness(1)'}];
+  } else if(am.style==='slide'){
+    frames=hasF
+      ? [{transform:restT,filter:curF},{transform:off,filter:'brightness(1)',offset:.45},{transform:'translate(0px, 0px)',filter:'brightness(1)'}]
+      : [{transform:restT},{transform:off,offset:.45},{transform:'translate(0px, 0px)'}];
+  } else if(am.style==='bubble'){
+    frames=hasF
+      ? [{transform:curT||'scale(1)',filter:curF},{transform:`scale(${pop.toFixed(3)})`,filter:'brightness(1)',offset:.45},{transform:'scale(1)',filter:'brightness(1)'}]
+      : [{transform:curT||'scale(1)'},{transform:`scale(${pop.toFixed(3)})`,offset:.45},{transform:'scale(1)'}];
+  } else {
+    frames=[{transform:curT||'scale(1)',filter:curF||'brightness(1)'},{transform:`scale(${pop.toFixed(3)})`,filter:`brightness(${flash})`,offset:.4},{transform:'scale(1)',filter:'brightness(1)'}];
+  }
+  el.animate(frames,{duration:am.duration,easing:'ease-out'});
 }
 function publishIndicators(list){
   indicators=Array.isArray(list)?list:[];
@@ -1075,8 +1361,10 @@ function renderRing(){
   const list=tabIndicators();
   if(!list.some(s=>s.id===hoverId)) hoverId=list.length?list[0].id:null;
   const key=list.map(s=>s.id).join('\u0001');
-  if(pill.dataset.cells!==key){
-    pill.replaceChildren(...list.map((s,i)=>{
+  const rebuilt=pill.dataset.cells!==key;
+  if(rebuilt){
+    stopRingAnimations(false);
+    cellsEl.replaceChildren(...list.map((s,i)=>{
       const cell=document.createElement('div');
       cell.className='cell'; cell.dataset.p=String(s.id); cell.style.setProperty('--i',String(i));
       const wrap=document.createElement('div'); wrap.className='ringwrap';
@@ -1088,17 +1376,40 @@ function renderRing(){
       return cell;
     }));
     pill.dataset.cells=key;
+    const keep=new Set(list.map(s=>s.id));
+    for(const id of [...ringStates.keys()]) if(!keep.has(id)) ringStates.delete(id);
   }
   list.forEach((s,i)=>{
-    const cell=pill.children[i]; if(!cell) return;
+    const cell=cellsEl.children[i]; if(!cell) return;
     const svg=cell.querySelector('svg.ring'), pct=cell.querySelector('.pct'), lab=cell.querySelector('.lab');
-    const frac=fractionOf(s), color=toneFor(s.severity);
     const missing=s.value==null;
-    svg.innerHTML=`<circle cx="28" cy="28" r="22" fill="${HOLE}"/>`+
-      `<circle cx="28" cy="28" r="25" fill="none" stroke="${TRACK}" stroke-width="5"/>`+
-      (missing?'':svgArc(25,frac,color,5));
+    const frac=missing?0:fractionOf(s);
+    const color=rgbOf(toneFor(s.severity));
+    let hole=svg.querySelector('circle.hole'), track=svg.querySelector('circle.track'), arc=svg.querySelector('circle.arc');
+    if(!arc){
+      svg.innerHTML=`<circle class="hole" cx="28" cy="28" r="22" fill="${HOLE}"/>`+
+        `<circle class="track" cx="28" cy="28" r="25" fill="none" stroke="${TRACK}" stroke-width="5"/>`+
+        `<circle class="arc" cx="28" cy="28" r="25" fill="none" stroke-width="5" stroke-linecap="round" stroke-dasharray="0 157.08" transform="rotate(-90 28 28)"/>`;
+      hole=svg.querySelector('circle.hole'); track=svg.querySelector('circle.track');
+    } else { hole.setAttribute('fill',HOLE); track.setAttribute('stroke',TRACK); }
     pct.textContent=missing?'—':(s.text||'—');
     lab.textContent=s.label||'';
+    const prev=rebuilt?null:ringStates.get(s.id);
+    const rm=eventMotion('rings');
+    if(prev&&prev.severity&&(SEVERITY_RANK[s.severity]||0)>(SEVERITY_RANK[prev.severity]||0)) pulseRing(s.id);
+    if(prev&&!missing&&rm.on&&rm.duration>0&&!folded){
+      const moved=Math.abs(frac-prev.shownFrac)>0.0005;
+      const recoloured=Math.abs(color[0]-prev.shownColor[0])+Math.abs(color[1]-prev.shownColor[1])+Math.abs(color[2]-prev.shownColor[2])>0.5;
+      if(moved||recoloured){
+        ringAnims.set(s.id,{fromFrac:prev.shownFrac,toFrac:frac,fromColor:prev.shownColor.slice(),toColor:color,start:performance.now(),dur:rm.duration});
+        prev.severity=s.severity; prev.missing=false;
+        runRing();
+        return;
+      }
+    }
+    ringAnims.delete(s.id);
+    applyRingArc(cell,frac,color);
+    ringStates.set(s.id,{shownFrac:frac,shownColor:color,severity:s.severity,missing});
   });
   reportHot();
 }
@@ -1155,21 +1466,98 @@ function placeCard(){
 function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML;}
 
 /* Hover: stays expanded while either the pill or the card is under the cursor; collapses after a 250 ms grace period (upstream motion rule) */
-const card=document.getElementById('card'), pill=document.getElementById('pill'), tail=document.getElementById('tail');
+const card=document.getElementById('card'), pill=document.getElementById('pill'), cellsEl=document.getElementById('cells'), tail=document.getElementById('tail');
 // Rust lets clicks through everything outside the hot rectangles, so they travel with the card, frame
 // by frame, and settle where it stops. A card already where it is going gets no transitionend.
 let glideEnd=null;
 function glideCard(){
+  if(!motionOn()) return;
   card.classList.add('gliding'); tail.classList.add('gliding');
-  clearTimeout(glideEnd); glideEnd=setTimeout(endGlide,400);
+  clearTimeout(glideEnd); glideEnd=setTimeout(endGlide,Math.max(1,motion.duration)+100);
   requestAnimationFrame(followGlide);
 }
 function followGlide(){ if(!card.classList.contains('gliding')) return; reportHot(); requestAnimationFrame(followGlide); }
 function endGlide(){ clearTimeout(glideEnd); card.classList.remove('gliding'); tail.classList.remove('gliding'); reportHot(); }
 card.addEventListener('transitionend',e=>{ if(e.target===card&&(e.propertyName==='top'||e.propertyName==='left')) endGlide(); });
-let hideTimer=null;
-function showCard(){clearTimeout(hideTimer);clearTimeout(glideEnd);card.classList.remove('gliding');tail.classList.remove('gliding');card.classList.add('show');renderCard();armWatchdog();} // show first, then render: placeCard needs offsetHeight
-function hideCard(){card.classList.remove('show');reportHot();}
+let hideTimer=null, cardClosing=false, cardAnimations=[], cardAnimToken=0;
+const CARD_EXIT_FACTOR=0.6;
+/* cardOpen is the card's logical state: a card playing its exit motion is already closed, so a
+   click during the motion acts on the final state. The .show class stays while it fades out so
+   the browser still lays it out and paints it. */
+function cardOpen(){ return card.classList.contains('show')&&!cardClosing; }
+function cardCur(){
+  const cs=getComputedStyle(card), ts=getComputedStyle(tail);
+  return {
+    opacity:cs.opacity, transform:cs.transform&&cs.transform!=='none'?cs.transform:'none',
+    tailOpacity:ts.opacity, tailTransform:ts.transform&&ts.transform!=='none'?ts.transform:'none'
+  };
+}
+function cardFrames(style, from, enter, off){
+  if(style==='fade') return [{opacity:from.opacity},{opacity:enter?'1':'0'}];
+  if(style==='slide') return [{transform:from.transform},{transform:enter?'none':off}];
+  if(style==='bubble') return [{transform:from.transform},{transform:enter?'none':'scale(0.94)'}];
+  return [{opacity:from.opacity,transform:from.transform},{opacity:enter?'1':'0',transform:enter?'none':off}];
+}
+function stopCardAnimations(){
+  cardAnimToken++;
+  for(const a of cardAnimations){ try{ a.cancel(); }catch(e){} }
+  cardAnimations=[];
+}
+function finishCardMotion(){
+  stopCardAnimations();
+  if(cardClosing){ cardClosing=false; card.classList.remove('show'); }
+  reportHot(); updateGlassScene();
+}
+/* 8.7 Detail card: enter in the card's style, exit the reverse in about 60 % of the duration.
+   A new toggle cancels the running motion and starts from the card's current visible values. */
+function showCard(){
+  clearTimeout(hideTimer); clearTimeout(glideEnd);
+  card.classList.remove('gliding'); tail.classList.remove('gliding');
+  const cur=card.classList.contains('show')?cardCur():null;
+  stopCardAnimations();
+  cardClosing=false;
+  card.classList.add('show');
+  renderCard(); armWatchdog(); // show first, then render: placeCard needs offsetHeight
+  const cm=eventMotion('card');
+  if(!cm.on||cm.duration<=0||!card.animate){ reportHot(); updateGlassScene(); return; }
+  const style=cm.style, [ex,ey]=edgeVector(), dist=28*cm.intensity;
+  const off=`translate(${(ex*dist).toFixed(2)}px, ${(ey*dist).toFixed(2)}px)`;
+  const base={opacity:'0',transform:style==='bubble'?'scale(0.94)':style==='fade'?'none':off};
+  const cFrom=cur?{opacity:cur.opacity,transform:cur.transform}:base;
+  const tFrom=cur?{opacity:cur.tailOpacity,transform:cur.tailTransform}:base;
+  const token=++cardAnimToken;
+  const ease=style==='bubble'?`cubic-bezier(.34,${(1+1.02*cm.intensity).toFixed(3)},.64,1)`:'cubic-bezier(.2,.8,.2,1)';
+  const opts={duration:cm.duration,easing:ease,fill:'backwards'};
+  cardAnimations=[card.animate(cardFrames(style,cFrom,true,off),opts),tail.animate(cardFrames(style,tFrom,true,off),opts)];
+  cardAnimations[0].onfinish=()=>{ if(token!==cardAnimToken) return; cardAnimations=[]; reportHot(); updateGlassScene(); };
+}
+function hideCard(immediate){
+  clearTimeout(hideTimer);
+  if(!card.classList.contains('show')) return;
+  if(cardClosing&&immediate!==true) return;
+  const cur=cardCur();
+  const cm=eventMotion('card');
+  const token=++cardAnimToken;
+  for(const a of cardAnimations){ try{ a.cancel(); }catch(e){} }
+  cardAnimations=[];
+  if(immediate===true||!cm.on||cm.duration<=0||!card.animate){
+    cardClosing=false; card.classList.remove('show'); reportHot(); updateGlassScene(); return;
+  }
+  cardClosing=true;
+  const style=cm.style, [ex,ey]=edgeVector(), dist=28*cm.intensity;
+  const off=`translate(${(ex*dist).toFixed(2)}px, ${(ey*dist).toFixed(2)}px)`;
+  const cFrom={opacity:cur.opacity,transform:cur.transform};
+  const tFrom={opacity:cur.tailOpacity,transform:cur.tailTransform};
+  const dur=Math.max(1,Math.round(cm.duration*CARD_EXIT_FACTOR));
+  const opts={duration:dur,easing:'cubic-bezier(.4,0,1,1)',fill:'forwards'};
+  cardAnimations=[card.animate(cardFrames(style,cFrom,false,off),opts),tail.animate(cardFrames(style,tFrom,false,off),opts)];
+  cardAnimations[0].onfinish=()=>{
+    if(token!==cardAnimToken) return;
+    for(const a of cardAnimations){ try{ a.cancel(); }catch(e){} }
+    cardAnimations=[];
+    if(cardClosing){ cardClosing=false; card.classList.remove('show'); reportHot(); updateGlassScene(); }
+  };
+}
 function scheduleHide(){clearTimeout(hideTimer);hideTimer=setTimeout(hideCard,250);}
 /* Click mode: a click on a ring opens its detail card, a click on the same ring closes it, and a
    click on another ring moves the card there. The card stays open when the pointer leaves, until it
@@ -1178,11 +1566,11 @@ function clickRing(id){
   const first=tabIndicators()[0];
   const target=id||hoverId||(first&&first.id);
   if(!target) return;
-  if(card.classList.contains('show')&&target===hoverId){ hideCard(); return; }
+  if(cardOpen()&&target===hoverId){ hideCard(); return; }
   hoverId=target;
   showCard();
 }
-function pinnedCard(){ return detailsOn==='click'&&card.classList.contains('show')&&!onHover&&!fullScreen; }
+function pinnedCard(){ return detailsOn==='click'&&cardOpen()&&!onHover&&!fullScreen; }
 /* Scrolling over the pill cycles the tabs; the card keeps its own wheel scrolling. One notch of a
    mouse wheel is one step; a trackpad adds its small deltas up to the same threshold. */
 let wheelAccum=0, wheelAfter=0;
@@ -1210,20 +1598,27 @@ function callq(cmd,args){ // invoke with visible failure: any command error is r
 // Hot rectangles are reported in physical pixels (multiplied by this page's real DPR), so the Rust side does no conversion — WebView2's DPR and the window scale can disagree
 function rectOf(el){const r=el.getBoundingClientRect(),k=window.devicePixelRatio||1;return [r.left*k,r.top*k,r.width*k,r.height*k];}
 function hotOf(r){const k=window.devicePixelRatio||1;return [r.left*k,r.top*k,(r.right-r.left)*k,(r.bottom-r.top)*k];}
-/* The fillet strip the pill draws along the screen edge: the two concave flares are part of the
-   pill (#pill::before/::after), so the hot area includes them. Without it, a pointer on a flare
-   was outside the hot area: the card collapsed and clicks went through to the app behind. */
-function pillFilletRect(){
+/* The fillet strips the pill draws past its two ends along the screen edge: the concave flares are
+   part of the pill (#pill::before/::after), so their outside parts are hot too. Without it, a
+   pointer on a flare was outside the hot area: the card collapsed and clicks went through to the
+   app behind. An end whose fillet is cut has no strip. */
+function pillFilletRects(){
   const r=pill.getBoundingClientRect();
   const z=parseFloat(document.documentElement.style.zoom)||1;
   const f=(parseFloat(getComputedStyle(pill).getPropertyValue('--fillet'))||38.7)*z;
-  if(edgeIsVertical()) return notchEdge==='left'
-    ? {left:r.left,top:r.top-f,right:r.left+f,bottom:r.bottom+f}
-    : {left:r.right-f,top:r.top-f,right:r.right,bottom:r.bottom+f};
-  return notchEdge==='top'
-    ? {left:r.left-f,top:r.top,right:r.right+f,bottom:r.top+f}
-    : {left:r.left-f,top:r.bottom-f,right:r.right+f,bottom:r.bottom};
+  const out=[];
+  if(edgeIsVertical()){
+    const x0=notchEdge==='left'?r.left:r.right-f;
+    if(!filletCut[0]) out.push({left:x0,top:r.top-f,right:x0+f,bottom:r.top});
+    if(!filletCut[1]) out.push({left:x0,top:r.bottom,right:x0+f,bottom:r.bottom+f});
+  }else{
+    const y0=notchEdge==='top'?r.top:r.bottom-f;
+    if(!filletCut[0]) out.push({left:r.left-f,top:y0,right:r.left,bottom:y0+f});
+    if(!filletCut[1]) out.push({left:r.right,top:y0,right:r.right+f,bottom:y0+f});
+  }
+  return out;
 }
+function inFillet(x,y,pad){ return pillFilletRects().some(r=>inRect(x,y,r,pad)); }
 /* The tail and the gap between its tip and the pill: crossing it is still being on the notch, so it is
    hot too, or a click there would go through to whatever is behind. */
 function tailReach(){
@@ -1243,7 +1638,7 @@ function reportHot(){
   if(folded){ callq('set_hot',{rects:[wakeRect()],expanded:false,folded:true,probe:probeRect()}).catch(()=>{}); return; }
   const open=card.classList.contains('show');
   const rects=open?[rectOf(pill),tailReach(),rectOf(card)]:[rectOf(pill)];
-  rects.push(hotOf(pillFilletRect()));
+  for(const fr of pillFilletRects()) rects.push(hotOf(fr));
   if(placeHandles()){ rects.push(rectOf(orb)); if(gripOut()||handleCarry) rects.push(gripRect()); }
   callq('set_hot',{rects,expanded:open,folded:false}).catch(()=>{});
 }
@@ -1304,6 +1699,9 @@ matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('cha
 listen('notch_landing',()=>{
   document.documentElement.style.visibility='hidden';
   clearGlassScene();
+  stopTabResize(true);
+  stopRingAnimations(true); stopTransientMotions();
+  if(glassFold.raf){ cancelAnimationFrame(glassFold.raf); glassFold.raf=0; glassFold.p=glassFold.to; }
   requestAnimationFrame(()=>requestAnimationFrame(()=>invoke('notch_hidden').catch(()=>{})));
 }).catch(()=>{});
 listen('notch_reveal',()=>{
@@ -1334,7 +1732,7 @@ function cellFor(id){
 function pointerInHot(x,y){
   const p=pill.getBoundingClientRect();
   if(inRect(x,y,p,4))return true;
-  if(inRect(x,y,pillFilletRect(),4))return true;
+  if(inFillet(x,y,4))return true;
   if(!card.classList.contains('show'))return false;
   const c=card.getBoundingClientRect();
   if(inRect(x,y,c,4))return true;
@@ -1356,14 +1754,14 @@ document.addEventListener('mousemove',e=>{
   if(hot){
     clearTimeout(hideTimer);
     const id=cellAt(e.clientX,e.clientY);
-    if(id&&id!==hoverId){ hoverId=id; if(card.classList.contains('show')){ glideCard(); renderCard(); armWatchdog(); } }
-    if(!card.classList.contains('show')) showCard();
+    if(id&&id!==hoverId){ hoverId=id; if(cardOpen()){ glideCard(); renderCard(); armWatchdog(); } }
+    if(!cardOpen()) showCard();
   }
-  else if(card.classList.contains('show')){ if(hideLogged++<5) jslog(`mousemove left the hot area -> collapse at ${e.clientX},${e.clientY}`); scheduleHide(); }
+  else if(cardOpen()){ if(hideLogged++<5) jslog(`mousemove left the hot area -> collapse at ${e.clientX},${e.clientY}`); scheduleHide(); }
 });
 document.addEventListener('mouseout',e=>{ // relatedTarget null = the cursor left the page
   if(!e.relatedTarget) glassGlintStop();
-  if(!e.relatedTarget && card.classList.contains('show') && !pinnedCard()){ if(hideLogged++<5) jslog('mouseout left the page -> collapse'); scheduleHide(); }
+  if(!e.relatedTarget && cardOpen() && !pinnedCard()){ if(hideLogged++<5) jslog('mouseout left the page -> collapse'); scheduleHide(); }
 });
 listen('pointer_left',()=>{ glassGlintStop(); if(pinnedCard()) return; clearTimeout(hideTimer); hideCard(); }).catch(()=>{});
 /* The pill can be dragged along its edge with Alt held. Press and move more than 4 px = drag (handed to
@@ -1374,11 +1772,14 @@ let press=null, dragging=false;
    (or the SVG contour) outside #pill's box, so the press is matched by the same geometry as the
    hot area, not by the event target. Handles and the card keep their own clicks. */
 document.addEventListener('mousedown',e=>{
-  if(e.button!==0||folded)return;
+  if(e.button!==0)return;
+  // The pointer can press the pill before the page has processed notch_pointer and unfolded:
+  // unfold now and keep the press, so that first click reaches the ring instead of being dropped.
+  if(folded) unfold();
   if(e.target&&e.target.closest&&e.target.closest('#orb,#grip,#card'))return;
   if(onHandle(e.clientX,e.clientY))return;
   const p=pill.getBoundingClientRect();
-  if(!inRect(e.clientX,e.clientY,p,4)&&!inRect(e.clientX,e.clientY,pillFilletRect(),4))return;
+  if(!inRect(e.clientX,e.clientY,p,4)&&!inFillet(e.clientX,e.clientY,4))return;
   press={x:e.clientX,y:e.clientY,id:cellAt(e.clientX,e.clientY)||hoverId,alt:e.altKey};
 });
 document.addEventListener('mousemove',e=>{
@@ -1534,7 +1935,7 @@ orb.addEventListener('click',e=>{
 });
 // The Mac's press: down fast, back with a little bounce
 function pressIn(el){
-  if(matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if(!motionOn()) return;
   el.animate([{transform:'scale(1)',easing:'ease-out'},{transform:'scale(.84)',offset:.21,easing:'cubic-bezier(.34,1.56,.64,1)'},{transform:'scale(1)'}],{duration:430});
 }
 
@@ -1556,7 +1957,7 @@ function springStep(gap,velocity,elapsed,response,damping){
   for(let i=0;i<2;i++){ const dt=elapsed/2; velocity+=(omega*omega*(gap-moved)-2*damping*omega*velocity)*dt; moved+=velocity*dt; }
   return {moved,velocity};
 }
-const still=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
+const still=()=>!motionOn();
 let gripSep=0, gripRun=null, gripFrame=0, gripLast=null;
 const gripHover={v:0,velocity:0,to:0};
 function gripTo(out){
@@ -1859,7 +2260,7 @@ function foldAllowed(){ return !preview&&(onHover||fullScreen)&&!pointerIn&&!dra
 function setFolded(f){
   if(f===folded) return;
   folded=f;
-  if(f){ clearTimeout(hideTimer); hideCard(); arcIn(true); setHovered(null); } else arcOut();
+  if(f){ clearTimeout(hideTimer); hideCard(true); arcIn(true); setHovered(null); stopTabResize(true); stopRingAnimations(true); stopTransientMotions(); } else arcOut();
   document.body.classList.toggle('folded',f);
   glassFoldTo(f);
   reportHot();
